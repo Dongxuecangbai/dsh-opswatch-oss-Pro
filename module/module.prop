@@ -2,5 +2,5 @@ id=dsh-scan
 name=DSH 脚本体检
 version=v1.0.0
 versionCode=1
-author=冬雪 & 小拾
+author=Dongxuecangbai
 description=盯着 Download 里的脚本，发现格机/砖头脚本就改名隔离并在通知里说明做了什么。发现可疑只提醒，不动文件。

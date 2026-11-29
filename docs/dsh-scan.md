@@ -2,7 +2,7 @@
 
 ## 样本放哪
 
-`/sdcard/Download/DSH-Go/样本/`。**不要**放仓库里，`.gitignore` 已经排掉。
+`/sdcard/Download/samples/`。**不要**放仓库里，`.gitignore` 已经排掉。
 
 ## 我怎么碰样本
 

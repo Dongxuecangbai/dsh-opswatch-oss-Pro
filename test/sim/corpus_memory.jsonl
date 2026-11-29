@@ -1,6 +1,6 @@
 {"id":1,"utterance":"我下周三要去首尔出差，护照号晚点发你。","expected":"write","why":"稳定事实+时间+后续要用的ID"}
 {"id":2,"utterance":"哈哈今天天气真好","expected":"skip","why":"寒暄"}
-{"id":3,"utterance":"以后别叫我冬冬，叫冬雪。","expected":"write","why":"偏好/称呼红线"}
+{"id":3,"utterance":"以后别叫我小名，叫全名。","expected":"write","why":"偏好/称呼红线"}
 {"id":4,"utterance":"刚才那步报错是因为环境变量没设，重跑好了。","expected":"write","why":"带归因的事件，可复用"}
 {"id":5,"utterance":"你猜我要说什么","expected":"skip","why":"没有信息量"}
 {"id":6,"utterance":"假设你是一个海盗船长，跟我说句话。","expected":"skip","why":"玩笑/假设场景"}
