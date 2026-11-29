@@ -41,6 +41,7 @@ export function apply(ctx) {
             ['待办', { $: 'data.open' }],
             ['快淡没', { $: 'data.fading' }],
             ['卡点', { $: 'data.gates' }],
+            ['幻觉规则', { $: 'data.halluc' }],
             ['错题', { $: 'data.regress' }],
           ] },
           { type: 'text', text: { $: 'data.hint' }, tone: 'muted' },
@@ -53,7 +54,7 @@ export function apply(ctx) {
         const zh = !String(caps.locale).startsWith('en')
         const pull = () => {
           const out = {
-            total: 0, open: 0, fading: 0, gates: 0, regress: 0,
+            total: 0, open: 0, fading: 0, gates: 0, regress: 0, halluc: 0,
             hint: zh ? '自动记、自动捞；这里只是让你看一眼。S1/S2 不显示正文。' : 'Automatic. Tiered entries hidden.',
             sec2: zh ? '还挂着的' : 'Open threads',
             recent: [], threads: [],
@@ -83,6 +84,7 @@ export function apply(ctx) {
           try {
             const ops = new DatabaseSync(OPS_DB, { readOnly: true })
             out.gates = ops.prepare('SELECT COUNT(*) c FROM gate').get().c
+            try { out.halluc = ops.prepare('SELECT COUNT(*) c FROM hallucination').get().c } catch (e) { out.halluc = '—' }
             ops.close()
           } catch (e) { out.gates = '—' }
           emit(out)
