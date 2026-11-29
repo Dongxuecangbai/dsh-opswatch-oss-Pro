@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """内置幻觉模式库：12 条常见编造形态，`python3 data/seed_halluc.py` 幂等写入。
 写的是"形态"，不是"案例"——任何具体项目、人名、数字都不进这里。"""
-import os, sqlite3
+import os, sqlite3, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = os.path.join(HERE, "..", "sql", "halluc.sql")
@@ -60,7 +60,24 @@ SEEDS = [
 ]
 
 
+KNOWN = {"hallucination", "meta", "gate", "fault", "tool", "playbook", "step", "reuse"}
+
+
+def _guard(path):
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return
+    c = sqlite3.connect(path)
+    try:
+        tables = {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")} - {"sqlite_sequence"}
+    finally:
+        c.close()
+    if tables and not tables <= KNOWN:
+        sys.exit(f"拒绝：{path} 不是幻觉库（表：{', '.join(sorted(tables))[:60]}），不动它。")
+
+
 def main():
+    _guard(DB)
     os.makedirs(os.path.dirname(os.path.abspath(DB)), exist_ok=True)
     c = sqlite3.connect(DB)
     with c:

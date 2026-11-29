@@ -1,6 +1,11 @@
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
+CREATE TABLE IF NOT EXISTS meta (
+  k TEXT PRIMARY KEY,
+  v TEXT
+);
+
 CREATE TABLE IF NOT EXISTS subject (
   id         INTEGER PRIMARY KEY,
   name       TEXT NOT NULL UNIQUE,
@@ -63,7 +68,10 @@ CREATE TABLE IF NOT EXISTS thread (
   status     TEXT NOT NULL DEFAULT 'open',   -- open | done | dropped
   detail     TEXT,
   due_at     TEXT,
+  sensitivity_tier TEXT NOT NULL DEFAULT 'S0',
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   closed_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_thread_status ON thread(status, due_at);
+
+INSERT OR IGNORE INTO meta(k,v) VALUES('app','opswatch-facts');

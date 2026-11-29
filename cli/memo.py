@@ -11,7 +11,7 @@
   memo.py subjects
   memo.py stats
 """
-import argparse, json, os, re, sqlite3, sys, tempfile, textwrap, unicodedata
+import argparse, hashlib, json, os, re, sqlite3, sys, tempfile, textwrap, unicodedata
 from datetime import date, datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,17 +31,21 @@ CREATE TABLE IF NOT EXISTS memory (
 CREATE INDEX IF NOT EXISTS idx_memory_subject ON memory(subject_id);
 CREATE TABLE IF NOT EXISTS thread (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
-  detail TEXT, due_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  detail TEXT, due_at TEXT, sensitivity_tier TEXT NOT NULL DEFAULT 'S0', created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   closed_at TEXT);
 CREATE TABLE IF NOT EXISTS evidence (
   id INTEGER PRIMARY KEY, memory_id INTEGER, source TEXT, quote TEXT,
   confidence INTEGER NOT NULL DEFAULT 3,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS regress (
   id INTEGER PRIMARY KEY, question TEXT NOT NULL, wrong TEXT, right TEXT,
   memory_id INTEGER, status TEXT NOT NULL DEFAULT 'open',
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
 """
+
+
+FALLBACK_SQL += "INSERT OR IGNORE INTO meta(k,v) VALUES('app','opswatch-facts');\n"
 
 
 def _schema_sql():
@@ -80,9 +84,15 @@ def _claim_or_refuse(path):
             "SELECT name FROM sqlite_master WHERE type='table'")} - {"sqlite_sequence"}
         if not tables:
             return
+        cols_now = {r[1] for r in c.execute("PRAGMA table_info(memory)")} if "memory" in tables else set()
         if "meta" in tables:
             row = c.execute("SELECT v FROM meta WHERE k='app'").fetchone()
             if row and row[0] == "opswatch-facts":
+                return
+            # 我们自己建过库但没盖戳（比如 FALLBACK 路径）：认领，别自锁
+            if tables <= KNOWN_TABLES and cols_now and cols_now <= KNOWN_COLS:
+                c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('app','opswatch-facts')")
+                c.commit()
                 return
             sys.exit(f"拒绝：{path} 有 meta 表但不是记忆库，不动它。换 MEMO_DB。")
         cols = {r[1] for r in c.execute("PRAGMA table_info(memory)")}
@@ -119,6 +129,8 @@ _MIG_COLS = {
     "created_at": "TEXT",
     "updated_at": "TEXT",
     "half_life_days": "INTEGER NOT NULL DEFAULT 180",
+    "detail": "TEXT",
+    "due_at": "TEXT",
 }
 
 SCHEMA_VERSION = 3
@@ -184,44 +196,53 @@ def _ensure_uniq(c):
 _DEGRADED = False
 
 
-def journal_path():
+def _tmp_journal(db):
+    # 库旁边写不了时用全局临时账本：换哪条库路径都能 replay 回来
+    return os.path.join(tempfile.gettempdir(), "opswatch-journal.jsonl")
+
+
+def journal_candidates():
+    """账本可能在库旁边，也可能在临时目录；两处都认。"""
     try:
-        return db_path() + ".journal.jsonl"
+        db = db_path()
     except SystemExit:
-        return os.path.join(os.getcwd(), ".opswatch-journal.jsonl")
+        db = os.path.join(os.getcwd(), ".opswatch", "facts.db")
+    return [db + ".journal.jsonl", _tmp_journal(db)]
+
+
+def journal_path():
+    return journal_candidates()[0]
 
 
 def _journal_append(rec):
-    p = journal_path()
-    try:
-        os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        return p
-    except OSError:
-        p = os.path.join(tempfile.gettempdir(), "opswatch-journal.jsonl")
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        return p
+    for p in journal_candidates():
+        try:
+            os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            return p
+        except OSError:
+            continue
+    sys.exit("账本也写不了：库和临时目录都没权限。")
 
 
 def _journal_read():
-    p = journal_path()
-    if not os.path.exists(p):
-        return []
     out = []
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except ValueError:
-                    continue
-    except OSError:
-        return []
+    for p in journal_candidates():
+        if not os.path.exists(p):
+            continue
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        continue
+        except OSError:
+            continue
     return out
 
 
@@ -233,6 +254,15 @@ def _degraded_conn():
     c.row_factory = sqlite3.Row
     c.executescript(FALLBACK_SQL)
     for r in _journal_read():
+        if r.get("op") == "thread":
+            c.execute("INSERT INTO thread(title, detail, due_at, sensitivity_tier) VALUES(?,?,?,?)",
+                      (r.get("title") or "", r.get("detail"), r.get("due"),
+                       r.get("tier") or detect_tier((r.get("title") or "") + (r.get("detail") or ""))))
+            continue
+        if r.get("op") == "regress":
+            c.execute("INSERT INTO regress(question, wrong, right, memory_id) VALUES(?,?,?,?)",
+                      (r.get("question") or "", r.get("wrong"), r.get("right"), r.get("memory")))
+            continue
         if r.get("op") != "add":
             continue
         body = r.get("body") or ""
@@ -480,6 +510,11 @@ def cmd_list(a):
 
 def cmd_forget(a):
     c = conn()
+    if _DEGRADED:
+        p = _journal_append({"op": "forget", "id": a.id,
+                             "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        print(f"库写不了，删除先记在账本：{p}（replay 时执行）")
+        return
     with c:
         n = c.execute("DELETE FROM memory WHERE id=?", (a.id,)).rowcount
     print("删了一条。" if n else "没这条。")
@@ -501,6 +536,11 @@ def cmd_thread(a):
 
 def cmd_done(a):
     c = conn()
+    if _DEGRADED:
+        p = _journal_append({"op": "done", "id": a.id,
+                             "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        print(f"库写不了，结单先记在账本：{p}（replay 时执行）")
+        return
     with c:
         n = c.execute(
             "UPDATE thread SET status='done', closed_at=datetime('now','localtime') WHERE id=? AND status='open'",
@@ -578,11 +618,13 @@ def cmd_brief(a):
         else:
             print(f"- [{r['kind']}] {r['body']}")
         shown += 1
-    ts = c.execute("SELECT title, due_at FROM thread WHERE status='open' ORDER BY id").fetchall()
+    ts = c.execute("SELECT title, due_at, sensitivity_tier FROM thread WHERE status='open' ORDER BY id").fetchall()
     if ts:
         print("【挂着】")
         for t in ts:
-            print(f"- {t['title']}" + (f" （{t['due_at']} 到期）" if t["due_at"] else ""))
+            tier = t["sensitivity_tier"] if "sensitivity_tier" in t.keys() else "S0"
+            title = t["title"] if tier == "S0" else "（谨慎待办，正文不展示）"
+            print(f"- {title}" + (f" （{t['due_at']} 到期）" if t["due_at"] else ""))
 
 
 def cmd_recall(a):
@@ -663,6 +705,11 @@ def cmd_archive(a):
 def cmd_touch(a):
     """被用到的记忆更新一遍时间戳，半衰期重新计时——这正是「用进废退」。"""
     c = conn()
+    if _DEGRADED:
+        p = _journal_append({"op": "touch", "id": a.id,
+                             "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        print(f"库写不了，刷新先记在账本：{p}（replay 时执行）")
+        return
     with c:
         n = c.execute("UPDATE memory SET updated_at=datetime('now','localtime') WHERE id=?",
                       (a.id,)).rowcount
@@ -672,7 +719,7 @@ def cmd_touch(a):
 def cmd_replay(a):
     """库修好之后，把账本里攒的条目收回去。"""
     global _DEGRADED
-    recs = [r for r in _journal_read() if r.get("op") in ("add", "thread")]
+    recs = [r for r in _journal_read() if r.get("op") in ("add", "thread", "regress")]
     if not recs:
         print("账本是空的，没什么要收回来的。")
         return
@@ -685,8 +732,15 @@ def cmd_replay(a):
     with c:
         for r in recs:
             if r.get("op") == "thread":
-                c.execute("INSERT INTO thread(title, detail, due_at) VALUES(?,?,?)",
-                          (r.get("title") or "", r.get("detail"), r.get("due")))
+                c.execute("INSERT INTO thread(title, detail, due_at, sensitivity_tier) "
+                          "VALUES(?,?,?,?)",
+                          (r.get("title") or "", r.get("detail"), r.get("due"),
+                           r.get("tier") or detect_tier((r.get("title") or "") + (r.get("detail") or ""))))
+                n += 1
+                continue
+            if r.get("op") == "regress":
+                c.execute("INSERT INTO regress(question, wrong, right, memory_id) VALUES(?,?,?,?)",
+                          (r.get("question") or "", r.get("wrong"), r.get("right"), r.get("memory")))
                 n += 1
                 continue
             body = r.get("body") or ""
@@ -708,11 +762,14 @@ def cmd_replay(a):
                 n += 1
             except sqlite3.IntegrityError:
                 continue
+    skipped = [r for r in _journal_read() if r.get("op") in ("forget", "done", "touch", "evidence")]
     done = journal_path() + ".done"
     try:
         os.replace(journal_path(), done)
     except OSError:
         pass
+    if skipped:
+        print(f"另有 {len(skipped)} 条按编号的操作（删除/结单/刷新/出处）没收：账本里的编号和新库对不上，请手动处理。")
     print(f"收回来 {n} 条，账本改名成 {os.path.basename(done)}")
 
 
@@ -742,6 +799,13 @@ def cmd_retag(a):
 def cmd_backup(a):
     """整库热备份：SQLite 官方 backup API，写一半也能拿到一致的副本。"""
     src = db_path()
+    if os.path.exists(src) and os.path.getsize(src) > 0:
+        try:
+            _claim_or_refuse(src)
+        except sqlite3.DatabaseError:
+            sys.exit("备份中止：库读不了（可能损坏），先别复制它。")
+        except SystemExit:
+            raise
     if not os.path.exists(src):
         sys.exit("库还不存在，没什么可备的。")
     outdir = os.path.join(os.path.dirname(src), "backup")
@@ -759,6 +823,12 @@ def cmd_backup(a):
 
 def cmd_evidence(a):
     c = conn()
+    if _DEGRADED:
+        p = _journal_append({"op": "evidence", "memory": a.memory, "source": a.source,
+                             "quote": a.quote, "confidence": a.confidence,
+                             "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        print(f"库写不了，出处先记在账本：{p}（replay 时执行）")
+        return
     with c:
         cur = c.execute(
             "INSERT INTO evidence(memory_id, source, quote, confidence) VALUES(?,?,?,?)",
@@ -769,6 +839,12 @@ def cmd_evidence(a):
 
 def cmd_regress(a):
     c = conn()
+    if _DEGRADED:
+        p = _journal_append({"op": "regress", "question": a.question, "wrong": a.wrong,
+                             "right": a.right, "memory": a.memory,
+                             "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        print(f"库写不了，错题先记在账本：{p}（replay 时执行）")
+        return
     with c:
         cur = c.execute(
             "INSERT INTO regress(question, wrong, right, memory_id) VALUES(?,?,?,?)",

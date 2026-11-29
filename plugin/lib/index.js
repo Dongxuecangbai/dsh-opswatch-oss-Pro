@@ -15,9 +15,16 @@ const FADING_SQL = "SELECT COUNT(*) c FROM memory WHERE (julianday('now','localt
   "julianday(COALESCE(updated_at, created_at, 'now'))) > half_life_days * " +
   "(CASE weight WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 1.585 WHEN 4 THEN 2 ELSE 2.322 END)"
 
+const localToday = () => {
+  const d = new Date()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return d.getFullYear() + '-' + m + '-' + day
+}
+
 const expired = (tags) => {
   if (!tags) return false
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localToday()
   return String(tags).split(/[\s,，、]+/).some((t) => t.startsWith('drop:') && t.slice(5) < today)
 }
 
@@ -57,14 +64,18 @@ export function apply(ctx) {
             out.open = db.prepare("SELECT COUNT(*) c FROM thread WHERE status = 'open'").get().c
             try { out.fading = db.prepare(FADING_SQL).get().c } catch (e) { out.fading = '—' }
             try { out.regress = db.prepare("SELECT COUNT(*) c FROM regress WHERE status = 'open'").get().c } catch (e) { out.regress = '—' }
-            const rows = db.prepare('SELECT kind, body, weight, sensitivity_tier, tags FROM memory ORDER BY weight DESC, id DESC LIMIT 24').all()
+            const rows = db.prepare('SELECT kind, body, weight, sensitivity_tier, tags FROM memory ORDER BY id DESC LIMIT 200').all()
             out.recent = rows.filter((r) => !expired(r.tags)).slice(0, 6).map((r) => {
               const t = r.sensitivity_tier || 'S0'
               if (t !== 'S0') return { title: '[' + r.kind + '] [' + t + ']', subtitle: zh ? '谨慎内容' : 'hidden', tone: 'warn' }
               return { title: '[' + r.kind + ']', subtitle: String(r.body).slice(0, 56) }
             })
-            out.threads = db.prepare("SELECT title, due_at FROM thread WHERE status = 'open' ORDER BY id").all()
-              .map((t) => ({ title: String(t.title).slice(0, 40), subtitle: t.due_at ? t.due_at : undefined }))
+            out.threads = db.prepare("SELECT title, due_at, sensitivity_tier FROM thread WHERE status = 'open' ORDER BY id").all()
+              .map((t) => {
+                const tier = t.sensitivity_tier || 'S0'
+                const title = tier === 'S0' ? String(t.title).slice(0, 40) : (zh ? '（谨慎待办）' : '(hidden)')
+                return { title, subtitle: t.due_at ? t.due_at : undefined, tone: tier === 'S0' ? undefined : 'warn' }
+              })
             db.close()
           } catch (e) {
             out.hint = zh ? '库读不到：' + MEM_DB : 'db unreadable'
