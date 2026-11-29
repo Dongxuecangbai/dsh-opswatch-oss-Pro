@@ -37,21 +37,26 @@ def conn():
 
 
 # 敏感级：S3 拦截、S2 需显式授权、S1 标记后抽象化
-RE_S3 = re.compile(r"(密码|口令|密钥|私钥|token|api[_ -]?key|验证码|银行卡|信用卡|cvv|身份证号|身份证件|护照号)")
+RE_S3 = re.compile(r"(密码|口令|密钥|私钥|token|api[_ -]?key|验证码|银行卡|信用卡|cvv"
+                     r"|身份证(号)?\s*[:：]?\s*\d{6,}|\b\d{17}[\dXx]\b"
+                     r"|护照号\s*[:：]?\s*[A-Za-z0-9]{5,})")
 RE_S2 = re.compile(r"(家庭住址|精确地址|住址|定位坐标|住在[^。]{0,10}(小区|路|街|号|公寓)|工资|年薪|月薪|病历号|账户余额)")
 RE_S1 = re.compile(r"(舍曲林|抗抑郁|抑郁症|焦虑症|手术|体检|过敏|慢性病|在吃.{0,4}药|吃药)")
 
 
 def detect_tier(text, forced=None):
-    if forced:
-        return forced
+    """强制值只能往高走，不能把自动判出的 S3 降级——闸门优先。"""
+    auto = "S0"
     if RE_S3.search(text):
-        return "S3"
-    if RE_S2.search(text):
-        return "S2"
-    if RE_S1.search(text):
-        return "S1"
-    return "S0"
+        auto = "S3"
+    elif RE_S2.search(text):
+        auto = "S2"
+    elif RE_S1.search(text):
+        auto = "S1"
+    if not forced:
+        return auto
+    order = {"S0": 0, "S1": 1, "S2": 2, "S3": 3}
+    return forced if order[forced] >= order[auto] else auto
 
 
 def short(s, n=90):
@@ -60,6 +65,9 @@ def short(s, n=90):
 
 
 def cmd_add(a):
+    if not a.text or not a.text.strip():
+        print("拒绝：内容是空的。")
+        raise SystemExit(2)
     tier = detect_tier(a.text, a.sensitivity)
     if tier == "S3":
         print("拒绝：这条含凭证类内容（密码/密钥/验证码/证件号），按规则 S3 一律不写记忆。")
@@ -96,7 +104,9 @@ def cmd_search(a):
         print("没找到。")
         return
     for r in rows:
-        print(f"#{r['id']} [{r['kind']}]w{r['weight']} {short(r['body'])}")
+        tier = r["sensitivity_tier"] if "sensitivity_tier" in r.keys() else "S0"
+        mark = "" if tier == "S0" else f" [{tier}]"
+        print(f"#{r['id']} [{r['kind']}]w{r['weight']}{mark} {short(r['body'])}")
 
 
 def cmd_list(a):
@@ -181,12 +191,14 @@ def cmd_brief(a):
     """开机扫一眼用的紧凑摘要：重点记忆 + 挂着的事"""
     c = conn()
     rows = c.execute(
-        "SELECT kind, body, weight FROM memory WHERE weight >= ? ORDER BY weight DESC, id DESC LIMIT ?",
+        "SELECT kind, body, weight, sensitivity_tier FROM memory WHERE weight >= ? ORDER BY weight DESC, id DESC LIMIT ?",
         (a.weight, a.n),
     ).fetchall()
     print("【重点】")
     for r in rows:
-        print(f"- [{r['kind']}] {r['body']}")
+        tier = r["sensitivity_tier"] if "sensitivity_tier" in r.keys() else "S0"
+        mark = "" if tier == "S0" else f" [{tier}]"
+        print(f"- [{r['kind']}]{mark} {r['body']}")
     ts = c.execute("SELECT title, due_at FROM thread WHERE status='open' ORDER BY id").fetchall()
     if ts:
         print("【挂着】")
@@ -321,5 +333,6 @@ s.add_argument("-w", "--weight", type=int, default=4)
 s.add_argument("--minconf", type=int, default=3)
 s.set_defaults(func=cmd_audit)
 
-a = p.parse_args()
-a.func(a)
+if __name__ == "__main__":
+    a = p.parse_args()
+    a.func(a)

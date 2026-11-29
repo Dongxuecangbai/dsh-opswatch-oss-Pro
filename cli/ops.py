@@ -393,5 +393,6 @@ s.set_defaults(func=cmd_audit)
 s = sub.add_parser("list")
 s.set_defaults(func=cmd_list)
 
-a = p.parse_args()
-a.func(a)
+if __name__ == "__main__":
+    a = p.parse_args()
+    a.func(a)

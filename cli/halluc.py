@@ -31,7 +31,7 @@ RULES = [
      re.compile(r"(doi:|DOI:|arXiv:\s*\d{4}\.\d{4,5}|et al\.?\s*\(?(19|20)\d{2})"),
      "引用形态规整但可能拼不出来。只留能打开的来源。"),
     ("自述历史",
-     re.compile(r"(上次|之前|上次你|你说过|你提到过)[^。]{0,20}"),
+     re.compile(r"(上次你|之前你|你说过|你提到过|你上次说)"),
      "声称记得过去。不确定就先问，别替我编。"),
     ("过度概括",
      re.compile(r"(总是|都(是|会)|普遍|一概|所有[^。]{0,6}都)"),
@@ -43,10 +43,10 @@ RULES = [
      re.compile(r"(--[a-z][a-z-]{2,}|\b[A-Za-z_]+\(\)\s*(参数|返回))"),
      "命令参数或函数名要跑一次/查文档确认存在。"),
     ("静默补全",
-     re.compile(r"(路径|端口|地址|目录|账号)[^。]{0,6}(用|按|填|设)[^。]{0,10}(/|\d)"),
+     re.compile(r"(路径|端口|地址|目录|账号|配置文件|日志)[^。]{0,6}(用|按|填|设|在|位于)[^。]{0,10}(/|[A-Za-z]:\\|\d{2,})"),
      "这些参数用户没给，是模型补的。标成假设，或直接问。"),
     ("实体混淆",
-     re.compile(r"(项目|库|工具|服务|人)[^。]{0,20}(是同一个|就是那个|等于同一个)"),
+     re.compile(r"(项目|库|工具|服务|人)[^。]{0,20}(是同一个|就是那个)(?=[。，,！!；;]|$)|(是同一个|就是那个)[^。]{0,6}(项目|库|工具|服务|产品)"),
      "先确认指代是哪个项目/哪个版本，再往下说。"),
     ("工具串台",
      re.compile(r"(另一次|另一台|上一轮|上次跑)[^。]{0,12}(算出|得到|显示|报了)"),
@@ -86,15 +86,24 @@ def cmd_list(a):
 def cmd_check(a):
     text = a.text
     if a.file:
-        text = open(a.file, encoding="utf-8").read()
+        try:
+            text = open(a.file, encoding="utf-8").read()
+        except OSError as e:
+            print(f"读不到文件：{e}")
+            raise SystemExit(2)
     if not text or not text.strip():
-        sys.exit("没有要检查的文本")
+        print("没有要检查的文本。")
+        raise SystemExit(2)
     hits = []
     for name, rx, advice in RULES:
         m = rx.search(text)
         if not m:
             continue
         # 数字规则降噪：同一句里已有出处词就不算
+        if name == "静默补全":
+            ctx = text[max(0, m.start() - 30): m.end() + 20]
+            if re.search(r"我(把|设|改|用|按|填)|(据|来源[:：]|官方|文档[:：]|配置里写)", ctx):
+                continue
         if name == "无来源具体数字":
             ctx = text[max(0, m.start() - 40): m.end() + 40]
             # 自述的「我实测过」不算出处，只认外部可核对的东西
