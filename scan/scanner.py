@@ -38,6 +38,12 @@ RULES = [
      "提到 9008/EDL 工具", "正常线刷工具会提，格机脚本也爱提，先确认是谁给的"),
     ("kill-magisk", 3, r"rm\s+-[a-z]*r[a-z]*\s+/data/adb",
      "要删掉 Magisk 自己的目录", "可能是重装，也可能是清痕迹"),
+    ("blk-tools", 4, r"\b(blkdiscard|sgdisk|parted|fdisk|gdisk)\s+[^\n]*/dev/(block|mmcblk|sd)",
+     "用分区工具直接动分区表", "不是在刷机，是在拆盘"),
+    ("debugfs-w", 4, r"\b(debugfs|tune2fs|resize2fs)\b[^\n]*/dev/",
+     "直接改分区文件系统", "跳过挂载直接写，出错就是坏盘"),
+    ("mount-part", 4, r"mount\s+[^\n]*/dev/block",
+     "把分区挂上来写", "挂上就能改任何文件，包括引导"),
     ("mkfs", 4, r"\b(mkfs(\.\w+)?|mke2fs|make_ext4fs|format)\s+[^\n]*/dev/",
      "要格式化分区", "格式化会把系统区和数据区一起清空"),
     ("sysrq", 4, r"open\s*/proc/sysrq-trigger|echo\s+[a-zA-Z]\s*>\s*/proc/sysrq-trigger",
@@ -334,7 +340,10 @@ def judge(path):
                      "why": "文件名带格机圈的名字", "text": base,
                      "advice": "格机脚本常用这种命名，别赌"})
         family = True
-    if any(h["id"] in ("brick-name", "brick-filename", "binary-script") for h in hits):
+    PART_IDS = ("partition", "wipe", "dd-partition", "mkfs", "blk-tools",
+                "debugfs-w", "mount-part", "partition-open-w", "partition-redirect")
+    if any(h["id"] in ("brick-name", "brick-filename", "binary-script") or
+           h["id"].startswith(PART_IDS) for h in hits):
         family = True
     digest = sha256_of(path)
     known = (SIGN.get("hashes") or {})
@@ -350,6 +359,15 @@ def judge(path):
                          "text": s, "advice": "家族特征，按高危处理"})
             family = True
             break
+    # 只要碰 /dev/block 且有写动作，一律高危：控制分区的不放过
+    if re.search(r"/dev/block/", text) and re.search(
+            r"(>\s*/dev/block|of=/dev/block|mkfs|open\s*\([^)]*O_WRONLY|O_RDWR|blkdiscard|debugfs|tune2fs|mount\s+[^\n]*/dev/block)",
+            text, re.I):
+        hits.append({"id": "partition-touch-write", "severity": 4, "line": 0,
+                     "why": "直接操作分区的写动作", "text": "/dev/block + 写",
+                     "advice": "分区一改就可能开不了机，这类一律按高危"})
+        family = True
+
     # 直接 open 分区写：不走 dd，光看 of= 会漏（这次的零填充分区样本就是这种）
     if re.search(r"/dev/block/by-name/", text) and re.search(r"O_WRONLY|O_RDWR", text):
         hits.append({"id": "partition-open-w", "severity": 4, "line": 0,

@@ -17,3 +17,7 @@
 3|wipe-data-flag|要按恢复模式擦数据|--wipe_data|recovery[[:space:]]+--?[[:space:]]*wipe
 3|edl-talk|提到 9008/EDL 工具|(9008|qfil|edl[[:space:]]*mode|qpst)
 3|kill-magisk|要删掉 Magisk 自己的目录|rm[[:space:]]+-[a-zA-Z]*r[a-zA-Z]*[[:space:]]+/data/adb
+4|blk-tools|用分区工具直接动分区表|(blkdiscard|sgdisk|parted|fdisk|gdisk)[[:space:]].*/dev/(block|mmcblk|sd)
+4|debugfs-w|直接改分区文件系统|(debugfs|tune2fs|resize2fs)[[:space:]].*/dev/
+4|mount-part|把分区挂上来写|mount[[:space:]].*/dev/block
+4|part-any-write|直接操作分区的写动作|/dev/block/.*(>[[:space:]]*/dev/block|of=/dev/block|mkfs|O_WRONLY|O_RDWR|blkdiscard|debugfs|tune2fs)

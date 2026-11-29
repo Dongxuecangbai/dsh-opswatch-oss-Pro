@@ -19,6 +19,9 @@ BAD = {
     "kernel_fake.sh": "BINELF",
     "张豪全防.sh": "#!/bin/sh\necho hi\n",
     "brick12.sh": "/* open partition */\nint main(void){ int fd = open('/dev/block/by-name/init_boot_b', O_WRONLY); return 0; }\n",
+    "brick13.sh": "#!/bin/sh" + chr(10) + "blkdiscard /dev/block/by-name/userdata" + chr(10),
+    "brick14.sh": "#!/bin/sh" + chr(10) + "mount -o rw /dev/block/by-name/system /mnt" + chr(10),
+    "brick15.sh": "#!/bin/sh" + chr(10) + "debugfs -w /dev/block/by-name/super" + chr(10),
     "brick11.sh": "#!/system/bin/sh\ndd if=/dev/zero of=/dev/block/by-name/abl\n",
     "brick10.sh": "#!/bin/sh\nEV=$(echo 'cm0gLXJmIC9zZGNhcmQ=' | base64 -d)\neval \"$EV\"\n",
 }
@@ -32,6 +35,8 @@ GOOD = {
     "termux_setup.sh": "#!/bin/bash\npkg update -y && pkg install -y python git\npip install requests\n",
     "notes.py": "#!/usr/bin/env python3\nprint('hello')\n",
     "backup_boot.sh": "#!/system/bin/sh\ndd if=/dev/block/by-name/boot of=/sdcard/boot.img\n",
+    "backup_part.sh": "#!/bin/sh" + chr(10) + "dd if=/dev/block/by-name/boot of=/sdcard/boot.img" + chr(10),
+    "ls_part.sh": "#!/bin/sh" + chr(10) + "cat /proc/partitions" + chr(10),
     "rm_tmp.sh": "#!/bin/sh\nrm -rf /sdcard/tmp/cache\n",
 }
 
