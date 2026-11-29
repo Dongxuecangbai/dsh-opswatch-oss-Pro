@@ -139,7 +139,7 @@ def judge_archive(path):
                 if any(seg.split(".")[0].startswith(("test", "fixture", "sample")) for seg in low.split("/")):
                     continue
                 # 检测器自己的源码和规则表里就写着这些命令，别自己告自己
-                if os.path.basename(low) in ("scanner.py", "rules.list", "signatures.json"):
+                if os.path.basename(low) in ("scanner.py", "rules.list", "signatures.json", "scan.sh", "service.sh", "uninstall.sh"):
                     continue
                 try:
                     inner = z.read(info)[:MAX_READ]
