@@ -5,6 +5,7 @@
 QDIR="$DSH_SCAN_HOME/quarantine"
 LOG="$DSH_SCAN_HOME/scan.log"
 [ -z "$RULES" ] && RULES="$MODDIR/common/rules.list"
+[ -z "$DSH_SCAN_MODE" ] && DSH_SCAN_MODE=quarantine
 WL="$DSH_SCAN_HOME/whitelist.txt"
 
 notify() {
@@ -147,15 +148,13 @@ scan_file() {
     logline "SKIP $_f | 在白名单里，没动它，搞坏了算用户的"
     return 0
   fi
-  if [ "$_sev" -ge 4 ]; then
-    if [ "$APPLY" != "1" ]; then
-      logline "DANGER $_f | 只记录未处理，原因：$_why"
-    elif is_family "$_id" && [ "$DSH_SCAN_DESTROY" = "1" ]; then
-      if [ "$DSH_SCAN_MODE" = "wipe" ]; then
-        destroy_file "$_f" "$_why"
-      else
-        garble_file "$_f" "$_why"
-      fi
+    if [ "$_sev" -ge 4 ]; then
+    if [ "$APPLY" != "1" ] || [ "$DSH_SCAN_MODE" = "observe" ]; then
+      logline "DANGER $_f | 只记录未处理（模式 $DSH_SCAN_MODE），原因：$_why"
+    elif is_family "$_id" && [ "$DSH_SCAN_MODE" = "garble" ]; then
+      garble_file "$_f" "$_why"
+    elif is_family "$_id" && [ "$DSH_SCAN_MODE" = "destroy" ]; then
+      destroy_file "$_f" "$_why"
     else
       quarantine "$_f" "$_why"
     fi

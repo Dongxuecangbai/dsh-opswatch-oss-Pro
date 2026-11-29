@@ -2,8 +2,8 @@
 # 开机后常驻：等 boot 完成，再盯下载目录。
 MODDIR=$(dirname "$0")
 [ -z "$DSH_SCAN_HOME" ] && DSH_SCAN_HOME=/data/adb/dsh-scan
-[ -z "$DSH_SCAN_DESTROY" ] && DSH_SCAN_DESTROY=1
-export DSH_SCAN_HOME DSH_SCAN_DESTROY
+[ -z "$DSH_SCAN_MODE" ] && DSH_SCAN_MODE=quarantine
+export DSH_SCAN_HOME DSH_SCAN_MODE
 mkdir -p "$DSH_SCAN_HOME/quarantine"
 RULES="$MODDIR/common/rules.list"
 . "$MODDIR/common/scan.sh"
@@ -21,7 +21,7 @@ MARK="$DSH_SCAN_HOME/.notice"
 if [ ! -f "$MARK" ]; then
   echo "notice shown $(date)" > "$MARK"
   if [ "$(id -u)" = "0" ]; then
-    notify "白名单没开：分区写脚本一律销毁。开了白名单还把机器搞坏——恭喜，你获得一块几千块的砖头，拿去盖房子吧。"
+    notify "默认只隔离，不动你文件。要彻底废掉危险脚本，自己开 DSH_SCAN_MODE=garble。开了还搞坏机器——恭喜获得一块几千块的砖头，拿去盖房子吧。"
     logline "NOTICE 首次启动说明已提示"
   fi
 fi

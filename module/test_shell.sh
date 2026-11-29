@@ -4,8 +4,8 @@ MODDIR=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d)
 DSH_SCAN_HOME="$T/home"
 DSH_SCAN_TARGET="$T/dl"
-DSH_SCAN_DESTROY=1
-export DSH_SCAN_HOME DSH_SCAN_TARGET DSH_SCAN_DESTROY
+DSH_SCAN_MODE=garble
+export DSH_SCAN_HOME DSH_SCAN_TARGET DSH_SCAN_MODE
 mkdir -p "$DSH_SCAN_HOME/quarantine" "$DSH_SCAN_TARGET"
 RULES="$MODDIR/common/rules.list"
 . "$MODDIR/common/scan.sh"
