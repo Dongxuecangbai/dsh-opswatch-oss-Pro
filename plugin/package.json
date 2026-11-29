@@ -64,15 +64,16 @@
           ]
         },
         {
-          "id": "spend-detail",
+          "id": "memory",
           "title": {
-            "zh": "花费与上下文",
-            "en": "Spend"
+            "zh": "长期记忆",
+            "en": "Memory"
           },
-          "icon": "chart",
+          "icon": "save",
           "placement": [
             "session.tab",
-            "features"
+            "features",
+            "chat.panel"
           ]
         },
         {
@@ -108,13 +109,6 @@
             "type": "insert",
             "text": "用户对某些记忆有疑问。请启动一个干净上下文的子agent做审计：把记忆库相关条目原样交给它（不带我们的对话历史），让它逐条给出 keep / drop / needs-evidence / stale 判定和一句话理由；拿到结果后先给我看，我点头才改库。"
           }
-        }
-      ],
-      "composer.strip": [
-        {
-          "id": "spend",
-          "icon": "coin",
-          "panel": "spend-detail"
         }
       ]
     }
