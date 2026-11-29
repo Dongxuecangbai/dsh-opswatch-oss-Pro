@@ -165,6 +165,45 @@ export function apply(ctx) {
       },
     })
 
+    // 幻觉自查面板：列出内置的编造形态和改法
+    ctx.dshGo.panel('halluc', {
+      view: () => ({
+        v: 2,
+        type: 'stack',
+        title: '幻觉自查',
+        children: [
+          { type: 'keyValue', items: [['模式', { $: 'data.n' }], ['库', { $: 'data.db' }]] },
+          { type: 'text', text: { $: 'data.hint' }, tone: 'muted' },
+          { type: 'list', items: { $: 'data.items' } },
+        ],
+      }),
+      data: (scope, emit, caps) => {
+        const zh = !String(caps.locale).startsWith('en')
+        const pull = () => {
+          try {
+            const db = new DatabaseSync(OPS_DB, { readOnly: true })
+            const rows = db.prepare('SELECT name, symptom, fix, severity FROM hallucination ORDER BY severity DESC, id').all()
+            db.close()
+            emit({
+              n: rows.length,
+              db: 'ops.db',
+              hint: zh ? '命中形态不等于结论错，只是提醒你回去核对。' : 'A hit is a prompt to re-check, not a verdict.',
+              items: rows.map((r) => ({
+                title: r.severity + '★ ' + r.name,
+                subtitle: String(r.symptom).slice(0, 40),
+                tone: r.severity >= 5 ? 'bad' : r.severity >= 4 ? 'warn' : undefined,
+              })),
+            })
+          } catch (e) {
+            emit({ n: 0, db: '缺 hallucination 表', hint: zh ? '跑一次 cli/halluc.py seed' : 'run cli/halluc.py seed', items: [] })
+          }
+        }
+        pull()
+        const t = setInterval(pull, 60_000)
+        return () => clearInterval(t)
+      },
+    })
+
     // 状态条：今日花费 + 当前会话上下文
     ctx.dshGo.strip('spend', (scope, emit) => {
       const tick = () => {

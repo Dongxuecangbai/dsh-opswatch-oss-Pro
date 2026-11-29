@@ -74,6 +74,18 @@
             "session.tab",
             "features"
           ]
+        },
+        {
+          "id": "halluc",
+          "title": {
+            "zh": "幻觉自查",
+            "en": "Hallucinations"
+          },
+          "icon": "bug",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
         }
       ],
       "message.actions": [

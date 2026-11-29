@@ -122,6 +122,21 @@ dsh plugin --profile web add ./plugin
 
 环境变量：`OPSWATCH_DB`、`OPSWATCH_MEM`、`OPSWATCH_CTX`、`OPSWATCH_CLI`，默认都在 `~/.opswatch/`。
 
+## 幻觉自查（内置形态库 + 最高优先级规则）
+
+两层：`cli/halluc.py` 判，`docs/halluc-rules.md` 改。
+
+```sh
+python3 data/seed_halluc.py      # 载入 12 条内置形态（幂等）
+python3 cli/halluc.py list       # 看库
+python3 cli/halluc.py check "一段回答"   # 启发式扫一遍
+python3 cli/halluc.py stats      # 哪些形态最常命中
+```
+
+内置 12 条形态（只写形态，不含任何具体案例）：无来源具体数字、绝对化断言、版本时间错位、编造引用、自述历史、静默补全、实体混淆、工具串台、过度概括、回避不确定性、数字漂移、格式幻觉。
+
+规则块在 `docs/halluc-rules.md`：只约束事实层，不动人设，可整段撤销。插件面板「幻觉自查」把库摆出来。
+
 ## 测试
 
 ```sh
