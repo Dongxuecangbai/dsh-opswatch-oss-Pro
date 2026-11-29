@@ -440,9 +440,10 @@ def cmd_stats(a):
 def cmd_brief(a):
     """开机扫一眼用的紧凑摘要：重点记忆 + 挂着的事。过期的跳过，S2 只报有没有、不报内容。"""
     c = conn()
+    # 有效权重一定 ≤ weight，先用 weight 粗筛，再逐条算衰减
     rows = c.execute(
         "SELECT id, kind, body, weight, tags, sensitivity_tier, created_at, updated_at, half_life_days "
-        "FROM memory ORDER BY id DESC LIMIT -1").fetchall()
+        "FROM memory WHERE weight >= ? ORDER BY id DESC", (a.weight,)).fetchall()
     ranked = []
     for r in rows:
         if _drop_expired(r["tags"]):
@@ -476,8 +477,16 @@ def cmd_recall(a):
     c = conn()
     topic = unicodedata.normalize("NFKC", a.topic).lower()
     words = [w for w in re.split(r"[\s,，、/]+", topic) if len(w) >= 2]
-    rows = c.execute("SELECT id, kind, body, weight, tags, sensitivity_tier, created_at, "
-                     "updated_at, half_life_days FROM memory").fetchall()
+    # 先在 SQL 里用 LIKE 粗筛一遍，Python 只算候选的衰减，别把整库搬进来
+    tokens = words or [topic]
+    where = " OR ".join(["body LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\'"] * len(tokens))
+    params = []
+    for w in tokens:
+        esc = w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        params += [f"%{esc}%", f"%{esc}%"]
+    rows = c.execute(
+        "SELECT id, kind, body, weight, tags, sensitivity_tier, created_at, updated_at, "
+        f"half_life_days FROM memory WHERE {where}", params).fetchall()
     hits = []
     for r in rows:
         if _drop_expired(r["tags"]):
