@@ -39,9 +39,9 @@ chk() { if [ -e "$1" ]; then echo "ok   $2"; else echo "FAIL $2"; fail=$((fail+1
 nchk() { if [ -e "$1" ]; then echo "FAIL $2"; fail=$((fail+1)); else echo "ok   $2"; fi; }
 
 nchk "$DSH_SCAN_TARGET/kernel_fake.sh" "ELF 伪装已处理"
-chk "$DSH_SCAN_TARGET/kernel_fake.sh".killed-* "ELF 伪装被销毁（改乱后缀）"
+chk "$DSH_SCAN_TARGET"/请健康游戏_不要开挂_kernel_fake.sh.* "ELF 伪装被销毁（改乱后缀）"
 nchk "$DSH_SCAN_TARGET/张豪全防.sh" "名字命中的已处理"
-chk "$DSH_SCAN_TARGET/张豪全防.sh".killed-* "名字命中被销毁"
+chk "$DSH_SCAN_TARGET"/请健康游戏_不要开挂_张豪全防.sh.* "名字命中被销毁"
 chk "$DSH_SCAN_TARGET/brick1.sh.quarantine" "普通高危走隔离不销毁"
 chk "$DSH_SCAN_TARGET/good1.sh" "不误伤备份脚本"
 chk "$DSH_SCAN_TARGET/good2.sh" "不误伤删子目录"

@@ -101,7 +101,7 @@ def main():
     open(target2, "w").write("#!/bin/sh\nrm -rf /sdcard/*\n")
     run("scan", t2, "--apply", "--destroy")
     left = os.listdir(t2)
-    killed = [f for f in left if ".killed-" in f]
+    killed = [f for f in left if f.startswith("请健康游戏")]
     okk = len(killed) == 1 and not os.path.exists(target2)
     print(("ok   " if okk else "FAIL ") + "格机家族已销毁（" + str(left) + "）")
     fail += 0 if okk else 1
