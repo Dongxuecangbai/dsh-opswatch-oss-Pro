@@ -495,11 +495,17 @@ def cmd_recall(a):
         if eff < 0.6:      # 已经淡到快没了，不再主动捞
             continue
         whens = [t[5:].lower() for t in _tags(r["tags"]) if t.startswith("when:") and len(t) > 5]
+        # 老条目没有 when: 标签，普通标签也算一点，不然整库捞不动
+        others = [t.lower() for t in _tags(r["tags"])
+                  if not t.startswith(("when:", "drop:")) and len(t) >= 2]
         score = 0
         for wl in whens:
             if wl in topic or topic in wl:
                 score += 3
             elif any(x in wl or wl in x for x in words):
+                score += 1
+        for wl in others:
+            if wl in topic or topic in wl or any(x in wl or wl in x for x in words):
                 score += 1
         if score == 0 and words and any(
                 w in unicodedata.normalize("NFKC", r["body"]).lower() for w in words):
