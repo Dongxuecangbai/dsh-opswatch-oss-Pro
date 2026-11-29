@@ -122,6 +122,14 @@ dsh plugin --profile web add ./plugin
 
 环境变量：`OPSWATCH_DB`、`OPSWATCH_MEM`、`OPSWATCH_CTX`、`OPSWATCH_CLI`，默认都在 `~/.opswatch/`。
 
+## 测试
+
+```sh
+node test/smoke.mjs     # 用临时 HOME 和假会话缓存跑一遍插件，不碰真实库
+```
+
+覆盖：状态条数字、两个面板的视图与数据、记卡点落库、CLI 冒烟。
+
 ## 注意
 
 - 插件只负责显示和递命令，召回与阈值在脚本里算，保证同一套规则。

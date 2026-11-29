@@ -1,0 +1,101 @@
+// 本地冒烟测试：用临时 HOME 和假会话缓存，不碰真实库。
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const REPO = path.join(HERE, '..')
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'opswatch-test-'))
+process.env.HOME = TMP
+delete process.env.OPSWATCH_DB
+delete process.env.OPSWATCH_MEM
+delete process.env.OPSWATCH_CTX
+delete process.env.OPSWATCH_CLI
+
+fs.mkdirSync(path.join(TMP, '.opswatch'), { recursive: true })
+fs.mkdirSync(path.join(TMP, '.dsh/storages/session_projcache/sessions'), { recursive: true })
+
+// 1. 三个库按仓库里的 schema 建好
+// ops.db 要 ops.sql + fault.sql；memory.db 用 memory.sql
+for (const [name, db, files] of [['ops', 'ops.db', ['ops.sql', 'fault.sql']], ['mem', 'memory.db', ['memory.sql']]]) {
+  const d = new DatabaseSync(path.join(TMP, '.opswatch', db))
+  for (const f of files) d.exec(fs.readFileSync(path.join(REPO, 'sql', f), 'utf8'))
+  d.close()
+}
+const ops = new DatabaseSync(path.join(TMP, '.opswatch', 'ops.db'))
+ops.prepare('INSERT INTO gate(when_task,must_do,verified) VALUES(?,?,1)').run('改配置后先跑 lint', '否则 CI 红')
+ops.prepare("INSERT INTO fault(symptom,layer,pattern,fix,verified) VALUES('写文档时反引号被 shell 吃掉','model','shell 拼装含反引号的文本','用写入工具整段写',0)").run()
+ops.close()
+const mem = new DatabaseSync(path.join(TMP, '.opswatch', 'memory.db'))
+mem.prepare("INSERT INTO regress(question,wrong,status) VALUES('部署要几条命令','答了三条', 'open')").run()
+mem.close()
+
+// 2. 假会话缓存：一万输入、五万缓存读、两百输出、上下文十二万
+fs.writeFileSync(path.join(TMP, '.dsh/storages/session_projcache/sessions/s1.json'), JSON.stringify({
+  record: { rows: {
+    tokenUsage: { val: { totals: { uncachedInputTokens: 10000, cacheReadTokens: 50000, outputTokens: 200 } } },
+    contextPressure: { val: { surfaceTokens: 120000 } },
+  } },
+}))
+
+// 3. 假 ctx，把三个插槽的回调抓出来
+const handlers = {}
+const fakeCtx = {
+  inject(_deps, fn) { fn(fakeCtx) },
+  dshGo: {
+    on(id, fn) { handlers['on:' + id] = fn },
+    strip(id, fn) { handlers['strip:' + id] = fn },
+    panel(id, def) { handlers['panel:' + id] = def },
+  },
+}
+const mod = await import(path.join(REPO, 'plugin/lib/index.js'))
+mod.apply(fakeCtx)
+
+let pass = 0, fail = 0
+const check = (name, cond, extra = '') => { cond ? (pass++, console.log('ok   ' + name)) : (fail++, console.log('FAIL ' + name + ' ' + extra)) }
+
+// 4. 状态条
+let stripOut = null
+const stop = handlers['strip:spend']({ sessionId: 's1' }, (v) => { stripOut = v })
+check('状态条有输出', !!stripOut, JSON.stringify(stripOut))
+check('状态条含 ctx 120k', /ctx 120k/.test(stripOut?.text || ''), stripOut?.text)
+check('状态条含今日金额', /今日 ¥/.test(stripOut?.text || ''), stripOut?.text)
+stop()
+
+// 5. 卡点面板
+const gates = handlers['panel:gates']
+const view = gates.view({}, { locale: 'zh-CN', protocol: 1 })
+check('卡点面板是 stack', view.type === 'stack', view.type)
+let dataOut = null
+const stop2 = gates.data({}, (v) => { dataOut = v }, { locale: 'zh-CN', protocol: 1 })
+check('卡点计数为 1', dataOut?.g === 1, JSON.stringify(dataOut?.g))
+check('故障计数为 1', dataOut?.f === 1, JSON.stringify(dataOut?.f))
+check('错题计数为 1', dataOut?.r === 1, JSON.stringify(dataOut?.r))
+check('列表里有卡点标题', JSON.stringify(dataOut?.gates || []).includes('lint'))
+stop2()
+
+// 6. 花费面板
+const spend = handlers['panel:spend-detail']
+const sv = spend.view({}, { locale: 'zh-CN', protocol: 1 })
+check('花费面板是 stack', sv.type === 'stack', sv.type)
+let sd = null
+const stop3 = spend.data({}, (v) => { sd = v }, { locale: 'zh-CN', protocol: 1 })
+check('七天序列存在', Array.isArray(sd?.days) && sd.days.length >= 1, JSON.stringify(sd?.days))
+check('今日含金额', /¥/.test(sd?.today || ''), sd?.today)
+check('最重会话有值', (sd?.top || []).length === 1, JSON.stringify(sd?.top))
+stop3()
+
+// 7. 记卡点
+const logRes = handlers['on:log']({ draft: '部署完要重启一次\n先看进程在不在' }, { locale: 'zh-CN' })
+check('记卡点返回提示', /记下了/.test(logRes?.toast || ''), JSON.stringify(logRes))
+const after = new DatabaseSync(path.join(TMP, '.opswatch', 'ops.db'))
+const cnt = after.prepare('SELECT count(*) AS n FROM gate').get().n
+after.close()
+check('卡点落库', cnt === 2, String(cnt))
+
+console.log('---')
+console.log(fail === 0 ? 'PASS ' + pass : 'FAILED ' + fail + ' / ' + pass)
+fs.rmSync(TMP, { recursive: true, force: true })
+process.exit(fail === 0 ? 0 : 1)
