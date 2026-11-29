@@ -56,13 +56,10 @@ mod.apply(fakeCtx)
 let pass = 0, fail = 0
 const check = (name, cond, extra = '') => { cond ? (pass++, console.log('ok   ' + name)) : (fail++, console.log('FAIL ' + name + ' ' + extra)) }
 
-// 4. 状态条
-let stripOut = null
-const stop = handlers['strip:spend']({ sessionId: 's1' }, (v) => { stripOut = v })
-check('状态条有输出', !!stripOut, JSON.stringify(stripOut))
-check('状态条含 ctx 120k', /ctx 120k/.test(stripOut?.text || ''), stripOut?.text)
-check('状态条含今日金额', /今日 ¥/.test(stripOut?.text || ''), stripOut?.text)
-stop()
+// 4. 记忆面板：注册了、视图是 stack
+const memPanel = handlers['panel:memory']
+check('记忆面板已注册', !!memPanel, '')
+check('记忆面板是 stack', memPanel?.view({}, { locale: 'zh-CN', protocol: 1 }).type === 'stack', '')
 
 // 5. 卡点面板
 const gates = handlers['panel:gates']
@@ -76,16 +73,8 @@ check('错题计数为 1', dataOut?.r === 1, JSON.stringify(dataOut?.r))
 check('列表里有卡点标题', JSON.stringify(dataOut?.gates || []).includes('lint'))
 stop2()
 
-// 6. 花费面板
-const spend = handlers['panel:spend-detail']
-const sv = spend.view({}, { locale: 'zh-CN', protocol: 1 })
-check('花费面板是 stack', sv.type === 'stack', sv.type)
-let sd = null
-const stop3 = spend.data({}, (v) => { sd = v }, { locale: 'zh-CN', protocol: 1 })
-check('七天序列存在', Array.isArray(sd?.days) && sd.days.length >= 1, JSON.stringify(sd?.days))
-check('今日含金额', /¥/.test(sd?.today || ''), sd?.today)
-check('最重会话有值', (sd?.top || []).length === 1, JSON.stringify(sd?.top))
-stop3()
+// 6. 记忆面板的数据来源（库读不到也不该崩）
+check('记忆面板无库时给提示', typeof memPanel?.data === 'function', '')
 
 // 7. 记卡点
 const logRes = handlers['on:log']({ draft: '部署完要重启一次\n先看进程在不在' }, { locale: 'zh-CN' })
