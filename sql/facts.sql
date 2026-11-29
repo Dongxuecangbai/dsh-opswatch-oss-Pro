@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS memory (
   body_norm  TEXT,                          -- 去重键：全角归一 + 去空白 + 小写
   sensitivity_tier TEXT NOT NULL DEFAULT 'S0',  -- S0 普通 / S1 谨慎 / S2 高敏 / S3 凭证（S3 不入库）
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-  updated_at TEXT
+  updated_at TEXT,
+  half_life_days INTEGER NOT NULL DEFAULT 180   -- 半衰期（天）：有效权重 = weight × 0.5^(龄期/半衰期)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_subject ON memory(subject_id);
 CREATE INDEX IF NOT EXISTS idx_memory_kind    ON memory(kind, weight DESC);
