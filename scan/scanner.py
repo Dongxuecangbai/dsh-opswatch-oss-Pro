@@ -201,7 +201,44 @@ def read_text(path):
     return None
 
 
+
+# ELF 里的特征：外挂/注入框架、以及真的会动分区的
+ELF_MARKERS = [
+    (b"/dev/block/by-name", 4, "写分区"),
+    (b"mkfs.", 4, "格式化分区"),
+    (b"mkfs.ext4", 4, "格式化分区"),
+    (b"SearchEngine", 3, "内存搜索/修改框架"),
+    (b"PTRACE_POKEDATA", 3, "进程注入"),
+    (b"check_ptrace", 3, "ptrace 反调试"),
+    (b"nativeHook", 3, "内联 hook"),
+    (b"getevent", 2, "读输入事件"),
+]
+
+
+def judge_elf(path):
+    try:
+        blob = open(path, "rb").read(8 * 1024 * 1024)
+    except OSError:
+        return None
+    hits = []
+    for marker, sev, why in ELF_MARKERS:
+        if marker in blob:
+            hits.append({"id": "elf-" + marker.decode("latin-1").replace("/", "_")[:20],
+                         "severity": sev, "line": 0, "why": "原生库里有：" + why,
+                         "text": marker.decode("latin-1"), "advice": "这是编译过的代码，行为由它自己决定"})
+    if not hits:
+        return None
+    top = max(h["severity"] for h in hits)
+    verdict = "danger" if top >= 4 else "warn" if top == 3 else "note"
+    return {"verdict": verdict, "top": top, "hits": hits, "family": top >= 4}
+
+
 def judge(path):
+    if path.lower().endswith((".so", ".elf", ".bin")):
+        r = judge_elf(path)
+        if r:
+            return r
+        return {"verdict": "clean", "hits": [], "family": False}
     if is_archive(path):
         return judge_archive(path)
     text = read_text(path)
@@ -402,7 +439,7 @@ def cmd_scan(a):
                 p = os.path.join(root, n)
                 if a.since and os.path.getmtime(p) < a.since:
                     continue
-                if is_script(p) or is_archive(p):
+                if is_script(p) or is_archive(p) or os.path.splitext(p)[1].lower() in (".so", ".elf", ".bin"):
                     files.append(p)
     else:
         files = [target]

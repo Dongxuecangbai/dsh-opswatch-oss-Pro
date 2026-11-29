@@ -77,3 +77,18 @@ node test/smoke.mjs
 python3 cli/memo.py add "测试一条" -k fact
 python3 cli/memo.py brief -n 5
 ```
+
+
+## 附：张豪全防的实测记录（2026-11-30）
+
+不是格机脚本，是**外挂/注入引擎**。
+
+**壳**：两个 APK 同一套 RLGG 框架，classes.dex 哈希一致，调试证书签名，字符串全加密。
+
+**运行时**：云机实测打印 内核模式 false，loadYunLua 参数错误直接崩，没到执行破坏那步。
+
+**脚本层**（/data/data/com.eec6e1e69aeee6f8/files/a63b14dd716eCr/，11 个 lib*.so）：
+四个架构全套（x86 / x86_64 / ARM / AArch64），符号是 SearchEngine（内存搜索）、nativeHook（内联 hook）、check_ptrace / PTRACE_POKEDATA（注入 + 反调试）、getevent（输入事件）、execvp / killPopen（执行命令）。
+**没有** /dev/block、mkfs、dd 之类的分区写入痕迹。
+
+**结论**：能跑任意 root 命令，但没写分区的代码。所谓格机要么在运行时分发的云脚本里，要么是同一作者另一套东西。11 个原生库的 SHA256 已入指纹库。
