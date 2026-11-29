@@ -54,7 +54,7 @@ quarantine() {
   if mv -f "$_f" "$_f.quarantine" 2>/dev/null; then
     chmod 000 "$_f.quarantine" 2>/dev/null
     logline "DANGER $_f | 已改名为 $(basename "$_f").quarantine，副本 $_copy，原因：$_why"
-    notify "已隔离 $(basename "$_f")：改名为 .quarantine 并去掉执行权限。原因：$_why。恢复：把后缀改回来"
+    notify "已隔离 $(basename "$_f")：改名为 $(basename "$_f").quarantine、去掉执行权限。原因：$_why。恢复：去掉 .quarantine 后缀即可"
     return 0
   fi
   logline "FAILED $_f | 改名失败，原因：$_why"
