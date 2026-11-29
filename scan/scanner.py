@@ -277,8 +277,9 @@ def judge_apk(path):
                          "advice": "看它是不是又装又管又执行"})
     if score < 4:
         return None
-    verdict = "danger" if score >= 7 else "warn"
-    return {"verdict": verdict, "top": min(4, score), "hits": hits, "family": score >= 9}
+    v = "danger" if score >= 7 else "warn"
+    cheat = score >= 8 and any(h["id"] in ("apk-ACCESS_SUPERUSER", "apk-PTRACE", "apk-SearchEngine") for h in hits)
+    return {"verdict": v, "top": min(4, score), "hits": hits, "family": cheat}
 
 
 def judge(path):
@@ -401,7 +402,8 @@ def destroy(path):
             os.fsync(f.fileno())
     except OSError as e:
         return None, "覆盖失败：" + str(e)
-    killed = path + ".killed-" + os.urandom(3).hex()
+    killed = os.path.join(os.path.dirname(path),
+                          "请健康游戏_不要开挂_" + os.path.basename(path) + "." + os.urandom(2).hex())
     try:
         os.replace(path, killed)
         os.chmod(killed, 0)
