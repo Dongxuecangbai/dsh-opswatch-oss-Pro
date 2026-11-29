@@ -29,7 +29,16 @@ cd plugin && dsh plugin --profile=web add .
 
 ## 用
 
-用户不用敲命令。把 `docs/memory-rules.md` 那段粘进 AGENTS.md（或等价位置），助手每轮自己判断记什么、什么时候 `recall`。
+用户不用敲命令。把下面这段粘进 AGENTS.md，助手每轮自己判断记什么、什么时候 `recall`：
+
+```md
+## 记忆判断（每轮生效）
+- 默认全自动：每轮自己判断记不记、自己 recall，不要问用户。
+- 该记：稳定事实（人、地点、日期、设备、偏好）、决定与承诺、情绪转折、要用的 ID 或路径。
+- 不该记：寒暄、重复旧事实、工具中间输出、玩笑里的假设、只在本轮有效的细节。
+- 每条带 when:（什么话题要想起）和 drop:（什么时候算过时），写进 tags。
+- 话题切换用 recall "<话题>"；新会话开头跑一次 brief。
+```
 
 命令是给助手/脚本用的：
 
@@ -81,3 +90,18 @@ MIT，见 [LICENSE](LICENSE)。
 - 白名单（路径或 sha256）里的文件一律不动
 
 **护栏**：只动判定为高危且属于危险家族的文件；只动 /sdcard、/storage/emulated/0、/tmp；不碰符号链接、目录、超过 64MB 的文件；每次动作和每次拒绝都写日志。
+## 脚本体检（可选）
+
+```sh
+python3 scan/scanner.py scan /sdcard/Download            # 只看
+python3 scan/scanner.py scan /sdcard/Download --apply    # 高危隔离
+python3 scan/scanner.py scan /sdcard/Download --apply --garble   # 高危改乱码（不可恢复）
+python3 scan/scanner.py whitelist add <路径或sha256>      # 白名单，跳过
+```
+
+判据：写分区（dd/blkdiscard/mount/debugfs/open O_WRONLY）、格式化、删根目录、下载就执行、base64+eval、ELF 伪装成 .sh、名字家族。
+高危且属危险家族的：**内容改乱码**；只是删数据的：隔离成 `.quarantine`，可恢复。
+
+白名单优先；只动 `/sdcard`、`/storage/emulated/0`、`/tmp`；不碰符号链接、目录、超过 64MB 的文件。
+
+Magisk 模块见 `module/`，装法在 `module/README.md`。
