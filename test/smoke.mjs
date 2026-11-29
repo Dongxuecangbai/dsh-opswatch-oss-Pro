@@ -211,7 +211,9 @@ check('备份成功', bkp.rc === 0 && /备份好了/.test(bkp.out), bkp.out.slic
 const corrupt = path.join(TMP, 'corrupt.db')
 fs.writeFileSync(corrupt, Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 37) % 256)))
 const cr = runEnv([path.join(REPO, 'cli/memo.py'), 'stats'], { ...env2, MEMO_DB: corrupt })
-check('损坏库友好拒绝', cr.rc !== 0 && /拒绝/.test(cr.out), String(cr.rc))
+check('损坏库不裸崩（有替代路径）', !/Traceback/.test(cr.out), cr.out.slice(0, 40))
+const cw = runEnv([path.join(REPO, 'cli/memo.py'), 'add', '坏库也要记', '-k', 'fact'], { ...env2, MEMO_DB: corrupt })
+check('损坏库仍能记账本', cw.rc === 0 && /账本/.test(cw.out), (String(cw.rc) + ' ' + cw.out).slice(0, 60))
 
 console.log('---')
 console.log(fail === 0 ? 'PASS ' + pass : 'FAILED ' + fail + ' / ' + pass)

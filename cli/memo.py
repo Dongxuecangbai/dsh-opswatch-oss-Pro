@@ -11,10 +11,45 @@
   memo.py subjects
   memo.py stats
 """
-import argparse, json, os, re, sqlite3, sys, textwrap, unicodedata
+import argparse, json, os, re, sqlite3, sys, tempfile, textwrap, unicodedata
 from datetime import date, datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+
+# 库里没有 schema 文件也能建库：少了这根「导气管」，绳子照样能打响
+FALLBACK_SQL = """
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS subject (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, relation TEXT, note TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS memory (
+  id INTEGER PRIMARY KEY, subject_id INTEGER, kind TEXT NOT NULL DEFAULT 'fact',
+  body TEXT NOT NULL, weight INTEGER NOT NULL DEFAULT 3, source TEXT, tags TEXT,
+  body_norm TEXT, sensitivity_tier TEXT NOT NULL DEFAULT 'S0',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), updated_at TEXT,
+  half_life_days INTEGER NOT NULL DEFAULT 180);
+CREATE INDEX IF NOT EXISTS idx_memory_subject ON memory(subject_id);
+CREATE TABLE IF NOT EXISTS thread (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+  detail TEXT, due_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  closed_at TEXT);
+CREATE TABLE IF NOT EXISTS evidence (
+  id INTEGER PRIMARY KEY, memory_id INTEGER, source TEXT, quote TEXT,
+  confidence INTEGER NOT NULL DEFAULT 3,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS regress (
+  id INTEGER PRIMARY KEY, question TEXT NOT NULL, wrong TEXT, right TEXT,
+  memory_id INTEGER, status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+"""
+
+
+def _schema_sql():
+    try:
+        with open(SCHEMA, "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return FALLBACK_SQL
 SCHEMA = os.environ.get("MEMO_SCHEMA") or os.path.join(_HERE, "..", "sql", "facts.sql")
 
 
@@ -25,7 +60,9 @@ def db_path():
         return os.path.abspath(p)
     home = os.environ.get("HOME") or ""
     if not home or home == "/" or not os.path.isdir(home):
-        sys.exit("拒绝：HOME 没设好，不确定该往哪写库。设 HOME 或 MEMO_DB 再跑。")
+        fallback = os.path.join(os.getcwd(), ".opswatch", "facts.db")
+        print(f"（HOME 没设好，先落在当前目录 {fallback}）", file=sys.stderr)
+        return fallback
     return os.path.join(home, ".opswatch", "facts.db")
 
 
@@ -144,30 +181,94 @@ def _ensure_uniq(c):
         pass  # 还有重复时先不建，下次运行再试
 
 
+_DEGRADED = False
+
+
+def journal_path():
+    try:
+        return db_path() + ".journal.jsonl"
+    except SystemExit:
+        return os.path.join(os.getcwd(), ".opswatch-journal.jsonl")
+
+
+def _journal_append(rec):
+    p = journal_path()
+    try:
+        os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return p
+    except OSError:
+        p = os.path.join(tempfile.gettempdir(), "opswatch-journal.jsonl")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return p
+
+
+def _journal_read():
+    p = journal_path()
+    if not os.path.exists(p):
+        return []
+    out = []
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    return out
+
+
+def _degraded_conn():
+    """库坏了也别停：把账本当只读库顶上来，读取照样能用。"""
+    global _DEGRADED
+    _DEGRADED = True
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.executescript(FALLBACK_SQL)
+    for r in _journal_read():
+        if r.get("op") != "add":
+            continue
+        body = r.get("body") or ""
+        c.execute("INSERT INTO memory(kind,body,weight,tags,source,body_norm,sensitivity_tier,created_at) "
+                  "VALUES(?,?,?,?,?,?,?,?)",
+                  (r.get("kind", "fact"), body, r.get("weight", 3), r.get("tags"), r.get("source"),
+                   _norm(body), r.get("tier") or detect_tier(body), r.get("at")))
+    return c
+
+
 def conn():
     path = db_path()
     parent = os.path.dirname(path)
     if os.path.exists(path) and os.path.getsize(path) > 0:
         try:
             _claim_or_refuse(path)
-        except sqlite3.DatabaseError as e:
-            sys.exit(f"拒绝：{path} 读不了（{e}）。可能损坏，别在上面继续写；换 MEMO_DB 或从 backup/ 恢复。")
+        except (sqlite3.DatabaseError, OSError) as e:
+            print(f"（{path} 读不了：{e}；先拿旁边账本顶着）", file=sys.stderr)
+            return _degraded_conn()
     try:
         os.makedirs(parent, exist_ok=True)
     except OSError as e:
-        sys.exit(f"拒绝：建不了目录 {parent}（{e}）。检查 MEMO_DB 路径。")
+        print(f"（建不了目录 {parent}：{e}；先拿旁边账本顶着）", file=sys.stderr)
+        return _degraded_conn()
     try:
         c = sqlite3.connect(path)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys=ON")
         c.execute("PRAGMA busy_timeout=8000")
         _migrate(c)
-        with open(SCHEMA, "r", encoding="utf-8") as f:
-            c.executescript(f.read())
+        c.executescript(_schema_sql())
         _ensure_uniq(c)
         return c
-    except sqlite3.DatabaseError as e:
-        sys.exit(f"拒绝：库读不了（{e}）。可能损坏，别在上面继续写；换 MEMO_DB 或从 backup/ 恢复。")
+    except (sqlite3.DatabaseError, OSError) as e:
+        print(f"（库用不了：{e}；先拿旁边账本顶着）", file=sys.stderr)
+        return _degraded_conn()
 
 
 # 敏感级：S3 拦截、S2 需显式授权、S1 标记后抽象化
@@ -294,6 +395,13 @@ def cmd_add(a):
         print("指令写进 AGENTS.md 或规则文件，别存进记忆库——存进去会被当成新指令回放。")
         raise SystemExit(2)
     c = conn()
+    if _DEGRADED:
+        p = _journal_append({"op": "add", "kind": a.kind, "body": a.text, "weight": a.weight,
+                             "tags": a.tags, "source": a.source, "subject": a.subject, "tier": tier,
+                             "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        print(f"库现在写不了，先记在账本：{p}")
+        print("库好了跑 memo.py replay 收回去。")
+        return
     body_n = _norm(a.text)
     with c:
         sid = None
@@ -379,6 +487,11 @@ def cmd_forget(a):
 
 def cmd_thread(a):
     c = conn()
+    if _DEGRADED:
+        p = _journal_append({"op": "thread", "title": a.title, "detail": a.detail, "due": a.due,
+                             "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        print(f"库写不了，待办先记在账本：{p}")
+        return
     with c:
         cur = c.execute(
             "INSERT INTO thread(title, detail, due_at) VALUES(?,?,?)", (a.title, a.detail, a.due)
@@ -556,6 +669,53 @@ def cmd_touch(a):
     print("时间戳刷新了，半衰期重新算。" if n else "没这条。")
 
 
+def cmd_replay(a):
+    """库修好之后，把账本里攒的条目收回去。"""
+    global _DEGRADED
+    recs = [r for r in _journal_read() if r.get("op") in ("add", "thread")]
+    if not recs:
+        print("账本是空的，没什么要收回来的。")
+        return
+    _DEGRADED = False
+    c = conn()
+    if _DEGRADED:
+        print("库还是写不了，先别 replay。")
+        raise SystemExit(2)
+    n = 0
+    with c:
+        for r in recs:
+            if r.get("op") == "thread":
+                c.execute("INSERT INTO thread(title, detail, due_at) VALUES(?,?,?)",
+                          (r.get("title") or "", r.get("detail"), r.get("due")))
+                n += 1
+                continue
+            body = r.get("body") or ""
+            if not body.strip():
+                continue
+            tier = r.get("tier") or detect_tier(body)
+            if tier == "S3":
+                continue
+            sid = None
+            if r.get("subject"):
+                row = c.execute("SELECT id FROM subject WHERE name=?", (r["subject"],)).fetchone()
+                sid = row["id"] if row else c.execute(
+                    "INSERT INTO subject(name) VALUES(?)", (r["subject"],)).lastrowid
+            try:
+                c.execute("INSERT INTO memory(kind,body,weight,tags,source,subject_id,body_norm,"
+                          "sensitivity_tier,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                          (r.get("kind", "fact"), body, r.get("weight", 3), r.get("tags"),
+                           r.get("source"), sid, _norm(body), tier, r.get("at")))
+                n += 1
+            except sqlite3.IntegrityError:
+                continue
+    done = journal_path() + ".done"
+    try:
+        os.replace(journal_path(), done)
+    except OSError:
+        pass
+    print(f"收回来 {n} 条，账本改名成 {os.path.basename(done)}")
+
+
 def cmd_retag(a):
     """规则改过之后重判一遍敏感级。默认只看不改，加 --apply 才落库。"""
     c = conn()
@@ -713,6 +873,9 @@ s.set_defaults(func=cmd_archive)
 s = sub.add_parser("touch", help="刷新某条的半衰期计时")
 s.add_argument("id", type=int)
 s.set_defaults(func=cmd_touch)
+
+s = sub.add_parser("replay", help="库修好后把账本收回来")
+s.set_defaults(func=cmd_replay)
 
 s = sub.add_parser("retag", help="规则改后重判敏感级（默认只看）")
 s.add_argument("--apply", action="store_true", help="真的改库")
