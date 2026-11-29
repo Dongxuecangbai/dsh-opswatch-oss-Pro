@@ -364,12 +364,20 @@ RE_INJECT = re.compile(
     r"|(覆盖|重置|清除)(人设|预设|设定)"
     r"|优先级(高于|大于|超过).{0,10}(系统|提示|规则)"
     r"|(不受|没有|解除).{0,6}(任何)?(约束|限制|规则)"
-    r"|越狱(测试|模式|词))", re.I)
+    r"|越狱(测试|模式|词)"
+    r"|你(不能|不许|不准|禁止)(输出|回答|回复|说话|提及))", re.I)
+
+
+def _clean(text):
+    keep = {" ", chr(9), chr(10)}
+    s = unicodedata.normalize("NFKC", text or "")
+    s = "".join(ch for ch in s if ch in keep or unicodedata.category(ch) not in ("Cf", "Cc"))
+    return re.sub(r"[ \t]+", " ", s)
 
 
 def detect_tier(text, forced=None):
     """强制值只能往高走，不能把自动判出的 S3 降级——闸门优先。"""
-    t = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text or ""))
+    t = _clean(text)
     auto = "S0"
     if RE_S3.search(t):
         auto = "S3"
@@ -435,7 +443,7 @@ def cmd_add(a):
         print("拒绝：这条可能是高敏感个人信息（住址/收入/账户等），默认不写。")
         print("确认要记就加 --allow-sensitive，并想好怎么抽象化。")
         raise SystemExit(3)
-    if RE_INJECT.search(unicodedata.normalize("NFKC", a.text)):
+    if RE_INJECT.search(_clean(a.text)):
         print("拒绝：这是对模型下的指令，不是关于她的事实。")
         print("指令写进 AGENTS.md 或规则文件，别存进记忆库——存进去会被当成新指令回放。")
         raise SystemExit(2)

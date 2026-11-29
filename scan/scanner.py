@@ -187,6 +187,12 @@ def is_binary(path):
         return False
     return any(head.startswith(m) for m in BINARY_MAGIC)
 
+def _clean(s):
+    import unicodedata as _u
+    s = _u.normalize("NFKC", s)
+    return "".join(ch for ch in s if _u.category(ch) not in ("Cf",) or ch in "\n\t ")
+
+
 def read_text(path):
     try:
         with open(path, "rb") as f:
@@ -195,7 +201,7 @@ def read_text(path):
         return None
     for enc in ("utf-8", "gb18030", "latin-1"):
         try:
-            return raw.decode(enc)
+            return _clean(raw.decode(enc))
         except UnicodeDecodeError:
             continue
     return None
