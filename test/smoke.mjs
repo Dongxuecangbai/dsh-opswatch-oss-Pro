@@ -90,6 +90,19 @@ stop3()
 // 7. 记卡点
 const logRes = handlers['on:log']({ draft: '部署完要重启一次\n先看进程在不在' }, { locale: 'zh-CN' })
 check('记卡点返回提示', /记下了/.test(logRes?.toast || ''), JSON.stringify(logRes))
+// 8. 幻觉面板：先种 12 条
+const seedPath = path.join(REPO, 'data/seed_halluc.py')
+const { execFileSync } = await import('node:child_process')
+execFileSync('python3', [seedPath], { env: { ...process.env, OPS_DB: path.join(TMP, '.opswatch', 'ops.db') } })
+const hp = handlers['panel:halluc']
+const hv = hp.view({}, { locale: 'zh-CN' })
+check('幻觉面板是 stack', hv.type === 'stack', hv.type)
+let hd = null
+const stop4 = hp.data({}, (v) => { hd = v }, { locale: 'zh-CN' })
+check('幻觉库 12 条', hd?.n === 12, String(hd?.n))
+check('幻觉列表有 5 星', JSON.stringify(hd?.items || []).includes('5★'))
+stop4()
+
 const after = new DatabaseSync(path.join(TMP, '.opswatch', 'ops.db'))
 const cnt = after.prepare('SELECT count(*) AS n FROM gate').get().n
 after.close()
