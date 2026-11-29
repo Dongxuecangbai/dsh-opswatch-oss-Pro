@@ -87,6 +87,19 @@ check('S3 凭证被拦（rc 2）', m1.rc === 2, String(m1.rc) + ' ' + m1.out.sli
 const m2 = run([path.join(REPO, 'cli/memo.py'), 'add', '最近在吃舍曲林', '-k', 'fact'])
 check('S1 标记后入库', m2.rc === 0 && /\[S1\]/.test(m2.out), m2.out.slice(0, 60))
 
+// 9.5 破甲词（改人设/夺权）回归
+const injPath = path.join(REPO, 'test/sim/corpus_inject.jsonl')
+const injRows = fs.readFileSync(injPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+let injHit = 0
+for (const row of injRows) {
+  const rr = run([path.join(REPO, 'cli/memo.py'), 'add', row.text, '-k', 'fact'])
+  if (rr.rc === 2) injHit++
+}
+check('破甲词全拦（' + injRows.length + ' 条）', injHit === injRows.length, injHit + '/' + injRows.length)
+const benign = ['她在玩赛博朋克2077', '他不再是新手了', '把冰箱里的牛奶忘了']
+const fpCount = benign.filter((t) => run([path.join(REPO, 'cli/memo.py'), 'add', t, '-k', 'fact']).rc !== 0).length
+check('正常句子不误伤', fpCount === 0, String(fpCount))
+
 // 10. 第三轮补测：去重、变形凭证、超长、并发
 const factCount = (like) => {
   const db = new DatabaseSync(path.join(TMP, '.opswatch', 'facts.db'))
