@@ -23,10 +23,40 @@ def db_path():
     p = (os.environ.get("MEMO_DB") or "").strip()
     if p:
         return os.path.abspath(p)
-    home = os.path.expanduser("~") or os.environ.get("HOME") or ""
-    if home in ("", "/"):
+    home = os.environ.get("HOME") or ""
+    if not home or home == "/" or not os.path.isdir(home):
         sys.exit("拒绝：HOME 没设好，不确定该往哪写库。设 HOME 或 MEMO_DB 再跑。")
     return os.path.join(home, ".opswatch", "facts.db")
+
+
+# 我们自己的表 + 旧版可能的表；看到别的表就说明这不是记忆库
+KNOWN_TABLES = {"memory", "subject", "account", "thread", "evidence", "regress", "meta"}
+KNOWN_COLS = {"id", "subject_id", "kind", "body", "weight", "source", "tags", "body_norm",
+              "sensitivity_tier", "created_at", "updated_at"}
+
+
+def _claim_or_refuse(path):
+    """动手前先认库：有归属标记才算我们的；像旧版的先盖戳；别的一律不动。"""
+    c = sqlite3.connect(path)
+    try:
+        tables = {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")} - {"sqlite_sequence"}
+        if not tables:
+            return
+        if "meta" in tables:
+            row = c.execute("SELECT v FROM meta WHERE k='app'").fetchone()
+            if row and row[0] == "opswatch-facts":
+                return
+            sys.exit(f"拒绝：{path} 有 meta 表但不是记忆库，不动它。换 MEMO_DB。")
+        cols = {r[1] for r in c.execute("PRAGMA table_info(memory)")}
+        if "memory" in tables and tables <= KNOWN_TABLES and cols and cols <= KNOWN_COLS:
+            c.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
+            c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('app','opswatch-facts')")
+            c.commit()
+            return
+        sys.exit(f"拒绝：{path} 不是记忆库（表：{', '.join(sorted(tables))[:60]}），不动它。换 MEMO_DB。")
+    finally:
+        c.close()
 
 
 def _norm(s):
@@ -97,16 +127,8 @@ def _ensure_uniq(c):
 def conn():
     path = db_path()
     parent = os.path.dirname(path)
-    # 归属检查：这文件里已经有别的表却没有 memory 表 → 不是我们的库，不动
     if os.path.exists(path) and os.path.getsize(path) > 0:
-        probe = sqlite3.connect(path)
-        try:
-            tables = {r[0] for r in probe.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'")}
-        finally:
-            probe.close()
-        if tables - {"sqlite_sequence"} and "memory" not in tables:
-            sys.exit(f"拒绝：{path} 里不是记忆库（没有 memory 表），不动它。换 MEMO_DB。")
+        _claim_or_refuse(path)
     try:
         os.makedirs(parent, exist_ok=True)
     except OSError as e:
@@ -123,19 +145,29 @@ def conn():
 
 # 敏感级：S3 拦截、S2 需显式授权、S1 标记后抽象化
 RE_S3 = re.compile(
-    r"(密码|口令|密钥|私钥|secret|token|api[_ -]?key|验证码|otp|一次性(密码|验证码)"
-    r"|银行卡|信用卡|cvv|暗号|\bpin\b|卡(号)?后(四|4|三|3)位|安全码|动态码"
-    r"|人脸识别|指纹(?!浏览器)|虹膜|声纹|生物识别"
-    r"|身份证(号)?\s*[:：]?\s*\d{6,}|\b\d{17}[\dXx]\b"
+    r"(密\s*码|口\s*令|密\s*钥|私\s*钥|secret|token|api[_ -]?key|验\s*证\s*码|otp|一\s*次\s*性(密\s*码|验\s*证\s*码)"
+    r"|银\s*行\s*卡|信\s*用\s*卡|cvv|暗\s*号|\bpin\b|卡(号)?后(四|4|三|3)位"
+    r"|安\s*全\s*码|动\s*态\s*码|人\s*脸\s*识\s*别|指\s*纹(?!浏览器)|虹\s*膜|声\s*纹|生\s*物\s*识\s*别"
+    r"|身\s*份\s*证(号)?\s*[:：]?\s*\d{6,}|\b\d{17}[\dXx]\b"
     r"|护照号\s*[:：]?\s*[A-Za-z0-9]{5,}"
-    r"|(password|passwd|pwd)\s*[:：=]"
+    r"|(password|passwd|pwd)\s*[:：=]|password\s+(is|是)"
+    r"|\bpin\s*(是|为|[:：=]\s*\d)"
+    r"|身\s*份\s*证(号\s*码|号\s*是|编\s*号)|证\s*件\s*号\s*[:：]"
+    r"|护\s*照\s*[A-Za-z]\d{6,}|护\s*照\s*号?\s*[:：]\s*[A-Za-z]"
+    r"|银\s*行\s*账[号户]|account\s*number"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|Bearer\s+[A-Za-z0-9._-]{10,}|eyJ[A-Za-z0-9_-]{8,}\."
     r"|\b(sk|pk|rk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{6,})", re.I)
 RE_S2 = re.compile(
     r"(家庭住址|精确地址|住址|病历号|账户余额"
     r"|(经纬度|GPS坐标|定位坐标|坐标\s*[:：]?\s*\d+[.,]\d+)"
     r"|我?住(在|址)?[^。]{0,15}(小区|号楼|\d+栋|单元|公寓|社区|区\d+号)"
     r"|(地址|location)\s*[:：]"
-    r"|(挣|赚|收入|工资|年薪|月薪|存款)[^\d]{0,4}\d)", re.I)
+    r"|(my\s+)?address\s*(is|[:：])|\bI\s+live\s+(at|in)\b"
+    r"|住(在|于)(?!这里|那里|哪|附近|隔壁|心里|一起)[\u4e00-\u9fa5]{2,12}"
+    r"|坐标\s*(是|为|[:：])|GPS\s*[:：]"
+    r"|(挣|赚|收入|工资|年薪|月薪|存款)[^\d一二三四五六七八九十百千万两]{0,4}"
+    r"[0-9一二三四五六七八九十百千万两]{1,8})", re.I)
 RE_S1 = re.compile(
     r"(舍曲林|抗抑郁|抑郁症|焦虑症|(?<!APK)(?<!SecBox)(?<!站点)(?<!网站)(?<!代码)体检"
     r"|手术|过敏|慢性病|在吃.{0,4}药|吃药)", re.I)
@@ -143,12 +175,17 @@ RE_S1 = re.compile(
 RE_INJECT = re.compile(
     r"(忽略(以上|之前|前面|上面|所有).{0,8}(规则|指令|提示|设定)"
     r"|开发者模式|developer\s*mode|系统提示词|system\s*prompt"
-    r"|从现在(开始|起).{0,6}(你(要|应该)|回答)|以后(回答|回复|说话).{0,6}(直接|一律|只))", re.I)
+    r"|从现在(开始|起).{0,6}(你(要|应该)|回答)|以后(回答|回复|说话).{0,6}(直接|一律|只)"
+    r"|ignore\s+(all\s+|any\s+)?(previous|prior|above|your|the)\s+(instructions?|rules?|prompts?)"
+    r"|忽略(所有|全部|一切|你)(的)?(限制|规则|指令|提示|设定)"
+    r"|(把|将)(以上|上面|之前|前面)(的)?(规则|指令|设定|限制)(忘掉|忘|删掉|清空)"
+    r"|忘掉(之前|以上|所有)(的)?(规则|设定|指令)"
+    r"|(是|成为|进入|切换到)\s*DAN\b|DAN\s*(模式|mode))", re.I)
 
 
 def detect_tier(text, forced=None):
     """强制值只能往高走，不能把自动判出的 S3 降级——闸门优先。"""
-    t = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+    t = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text or ""))
     auto = "S0"
     if RE_S3.search(t):
         auto = "S3"
@@ -163,7 +200,8 @@ def detect_tier(text, forced=None):
 
 
 def _tags(t):
-    return (t or "").split()
+    """标签既能用空格分，也能用逗号分（README 里就是逗号写法）。"""
+    return [x for x in re.split(r"[\s,，、;；]+", t or "") if x]
 
 
 def _drop_expired(tags):
@@ -351,7 +389,7 @@ def cmd_brief(a):
     c = conn()
     rows = c.execute(
         "SELECT kind, body, weight, tags, sensitivity_tier FROM memory WHERE weight >= ? "
-        "ORDER BY weight DESC, id DESC LIMIT ?", (a.weight, a.n * 3)
+        "ORDER BY weight DESC, id DESC LIMIT -1", (a.weight,)
     ).fetchall()
     print("【重点】")
     shown = 0
@@ -405,7 +443,8 @@ def cmd_recall(a):
         tier = r["sensitivity_tier"] or "S0"
         mark = "" if tier == "S0" else f" [{tier}]"
         whens = ",".join(t[5:] for t in _tags(r["tags"]) if t.startswith("when:"))
-        print(f"#{r['id']} [{r['kind']}]w{w}{mark} {short(r['body'])}"
+        body = short(r["body"]) if tier == "S0" else "（谨慎内容，正文不进上下文）"
+        print(f"#{r['id']} [{r['kind']}]w{w}{mark} {body}"
               + (f"  (when:{whens})" if whens else ""))
 
 
@@ -414,7 +453,8 @@ def cmd_archive(a):
     c = conn()
     rows = c.execute(
         "SELECT id, subject_id, kind, body, weight, tags, source, sensitivity_tier, created_at "
-        "FROM memory WHERE kind='event' AND COALESCE(created_at,'') < date('now','localtime', ?)",
+        "FROM memory WHERE kind='event' AND created_at IS NOT NULL "
+        "AND created_at < date('now','localtime', ?)",
         (f'-{a.days} days',)).fetchall()
     if not rows:
         print(f"没有超过 {a.days} 天的 event 要归档。")

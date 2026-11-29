@@ -8,9 +8,11 @@
 import argparse
 import os
 import sqlite3
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB = os.environ.get("OPS_DB") or os.path.join(os.path.expanduser("~"), ".opswatch", "ops.db")
+DB = os.path.abspath(os.environ.get("OPS_DB") or os.path.join(
+    os.environ.get("HOME") or os.path.expanduser("~"), ".opswatch", "ops.db"))
 SQL = os.path.join(HERE, "ops.sql")
 FAULT_SQL = os.path.join(HERE, "fault.sql")
 
@@ -48,8 +50,26 @@ def migrate(c):
         c.execute("ALTER TABLE fault ADD COLUMN keywords TEXT")
 
 
+KNOWN_TABLES = {"gate", "fault", "tool", "playbook", "step", "reuse", "meta"}
+
+
+def _claim_or_refuse(path):
+    c = sqlite3.connect(path)
+    try:
+        tables = {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")} - {"sqlite_sequence"}
+        if not tables or tables <= KNOWN_TABLES:
+            return
+        if not tables & {"gate", "fault"}:
+            sys.exit(f"拒绝：{path} 不是干活库（表：{', '.join(sorted(tables))[:60]}），不动它。换 OPS_DB。")
+    finally:
+        c.close()
+
+
 def conn(write=True):
     os.makedirs(os.path.dirname(DB), exist_ok=True)
+    if os.path.exists(DB) and os.path.getsize(DB) > 0:
+        _claim_or_refuse(DB)
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     for path in _script_files():

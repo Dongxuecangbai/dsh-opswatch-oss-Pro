@@ -57,11 +57,29 @@ RULES = [
 ]
 
 
+KNOWN_TABLES = {"hallucination", "meta"}
+
+
+def _claim_or_refuse(path):
+    c = sqlite3.connect(path)
+    try:
+        tables = {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")} - {"sqlite_sequence"}
+        if not tables or tables <= KNOWN_TABLES:
+            return
+        if "hallucination" not in tables:
+            sys.exit(f"拒绝：{path} 不是幻觉库（表：{', '.join(sorted(tables))[:60]}），不动它。换 OPS_DB。")
+    finally:
+        c.close()
+
+
 def open_db(create=True):
     if not create and not os.path.exists(DB):
         sys.exit(f"库不存在：{DB}（先跑：halluc.py seed）")
     if create:
         os.makedirs(os.path.dirname(os.path.abspath(DB)), exist_ok=True)
+        if os.path.exists(DB) and os.path.getsize(DB) > 0:
+            _claim_or_refuse(DB)
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     if create:
