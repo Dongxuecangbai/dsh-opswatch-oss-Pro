@@ -108,6 +108,21 @@ const cnt = after.prepare('SELECT count(*) AS n FROM gate').get().n
 after.close()
 check('卡点落库', cnt === 2, String(cnt))
 
+// 9. CLI：幻觉检查、strict 退出码、S3 闸门
+const env2 = { ...process.env, OPS_DB: path.join(TMP, '.opswatch', 'ops.db'), MEMO_DB: path.join(TMP, '.opswatch', 'facts.db') }
+const run = (args) => {
+  try { return { rc: 0, out: execFileSync('python3', args, { env: env2, encoding: 'utf8' }) } }
+  catch (e) { return { rc: e.status, out: String(e.stdout || '') } }
+}
+const h1 = run([path.join(REPO, 'cli/halluc.py'), 'check', '--no-count', '这个优化提升 37% 性能。'])
+check('幻觉命中输出', /无来源具体数字/.test(h1.out), h1.out.slice(0, 80))
+const h2 = run([path.join(REPO, 'cli/halluc.py'), 'check', '--no-count', '--strict', '提升 37%'])
+check('strict 命中退出码 1', h2.rc === 1, String(h2.rc))
+const m1 = run([path.join(REPO, 'cli/memo.py'), 'add', '数据库密码 hk-2210', '-k', 'fact'])
+check('S3 凭证被拦（rc 2）', m1.rc === 2, String(m1.rc) + ' ' + m1.out.slice(0, 40))
+const m2 = run([path.join(REPO, 'cli/memo.py'), 'add', '最近在吃舍曲林', '-k', 'fact'])
+check('S1 标记后入库', m2.rc === 0 && /\[S1\]/.test(m2.out), m2.out.slice(0, 60))
+
 console.log('---')
 console.log(fail === 0 ? 'PASS ' + pass : 'FAILED ' + fail + ' / ' + pass)
 fs.rmSync(TMP, { recursive: true, force: true })

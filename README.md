@@ -74,12 +74,18 @@ python3 cli/ops.py audit
 
 ## 长期记忆（facts.db）
 
-`cli/memo.py` 管「该记住的事」：一条一句，带类型、权重、来源、标签。
+`cli/memo.py` 管「该记住的事」：一条一句，带类型、权重、来源、标签和敏感级。
+
+敏感级闸门（写入时自动判）：S3 凭证类直接拒绝（退出码 2）；S2 高敏默认拒绝，加 `--allow-sensitive` 才写（退出码 3）；S1 照记但打标记。
 
 ```sh
 # 记一条：类型 / 权重 / 标签（when: 和 drop: 约定见 docs/memory-rules.md）
 python3 cli/memo.py add "项目主目录在 /opt/demo" -k fact -w 4 \
   -t "when:文件路径,drop:目录搬迁" -s "用户口述"
+
+# 挂主体（不存在会自动建）、强制指定敏感级
+python3 cli/memo.py add "妈妈是退休教师" --subject 妈妈 -k fact
+python3 cli/memo.py add "她住在南山" --allow-sensitive -k fact
 
 # 查：按关键词，宁可不漏
 python3 cli/memo.py search 路径
@@ -129,7 +135,9 @@ dsh plugin --profile web add ./plugin
 ```sh
 python3 data/seed_halluc.py      # 载入 12 条内置形态（幂等）
 python3 cli/halluc.py list       # 看库
-python3 cli/halluc.py check "一段回答"   # 启发式扫一遍
+python3 cli/halluc.py check "一段回答"        # 启发式扫一遍
+python3 cli/halluc.py check --strict "..."   # 命中就退出码 1，可当 CI 闸门
+python3 cli/halluc.py check --no-count "..." # 只扫不记统计
 python3 cli/halluc.py stats      # 哪些形态最常命中
 ```
 

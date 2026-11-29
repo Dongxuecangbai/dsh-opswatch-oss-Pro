@@ -10,7 +10,7 @@ import os
 import sqlite3
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB = os.environ.get("OPS_DB") or os.path.join(HERE, "ops.db")
+DB = os.environ.get("OPS_DB") or os.path.join(os.path.expanduser("~"), ".opswatch", "ops.db")
 SQL = os.path.join(HERE, "ops.sql")
 FAULT_SQL = os.path.join(HERE, "fault.sql")
 
@@ -49,6 +49,7 @@ def migrate(c):
 
 
 def conn(write=True):
+    os.makedirs(os.path.dirname(DB), exist_ok=True)
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     for path in _script_files():

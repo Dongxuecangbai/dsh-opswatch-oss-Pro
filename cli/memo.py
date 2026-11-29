@@ -11,7 +11,7 @@
   memo.py subjects
   memo.py stats
 """
-import argparse, os, sqlite3, sys, textwrap
+import argparse, os, re, sqlite3, sys, textwrap
 
 os.makedirs(os.path.join(os.path.expanduser('~'), '.opswatch'), exist_ok=True)
 
@@ -20,12 +20,38 @@ DB = os.environ.get("MEMO_DB", os.path.join(os.path.expanduser("~"), ".opswatch"
 SCHEMA = os.environ.get("MEMO_SCHEMA", os.path.join(_HERE, "..", "sql", "facts.sql"))
 
 
+def _migrate(c):
+    cols = {r[1] for r in c.execute("PRAGMA table_info(memory)")}
+    if "sensitivity_tier" not in cols:
+        c.execute("ALTER TABLE memory ADD COLUMN sensitivity_tier TEXT NOT NULL DEFAULT 'S0'")
+        c.commit()
+
+
 def conn():
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     with open(SCHEMA, "r", encoding="utf-8") as f:
         c.executescript(f.read())
+    _migrate(c)
     return c
+
+
+# 敏感级：S3 拦截、S2 需显式授权、S1 标记后抽象化
+RE_S3 = re.compile(r"(密码|口令|密钥|私钥|token|api[_ -]?key|验证码|银行卡|信用卡|cvv|身份证号|身份证件|护照号)")
+RE_S2 = re.compile(r"(家庭住址|精确地址|住址|定位坐标|住在[^。]{0,10}(小区|路|街|号|公寓)|工资|年薪|月薪|病历号|账户余额)")
+RE_S1 = re.compile(r"(舍曲林|抗抑郁|抑郁症|焦虑症|手术|体检|过敏|慢性病|在吃.{0,4}药|吃药)")
+
+
+def detect_tier(text, forced=None):
+    if forced:
+        return forced
+    if RE_S3.search(text):
+        return "S3"
+    if RE_S2.search(text):
+        return "S2"
+    if RE_S1.search(text):
+        return "S1"
+    return "S0"
 
 
 def short(s, n=90):
@@ -34,13 +60,29 @@ def short(s, n=90):
 
 
 def cmd_add(a):
+    tier = detect_tier(a.text, a.sensitivity)
+    if tier == "S3":
+        print("拒绝：这条含凭证类内容（密码/密钥/验证码/证件号），按规则 S3 一律不写记忆。")
+        print("如果确实需要保存，另找密码管理器，别放这里。")
+        raise SystemExit(2)
+    if tier == "S2" and not a.allow_sensitive:
+        print("拒绝：这条可能是高敏感个人信息（住址/收入/账户等），默认不写。")
+        print("确认要记就加 --allow-sensitive，并想好怎么抽象化。")
+        raise SystemExit(3)
     c = conn()
     with c:
+        sid = None
+        if a.subject:
+            row = c.execute("SELECT id FROM subject WHERE name = ?", (a.subject,)).fetchone()
+            sid = row["id"] if row else c.execute(
+                "INSERT INTO subject(name) VALUES(?)", (a.subject,)).lastrowid
         cur = c.execute(
-            "INSERT INTO memory(kind, body, weight, tags, source) VALUES(?,?,?,?,?)",
-            (a.kind, a.text, a.weight, a.tags, a.source),
+            "INSERT INTO memory(kind, body, weight, tags, source, subject_id, sensitivity_tier) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (a.kind, a.text, a.weight, a.tags, a.source, sid, tier),
         )
-        print(f"记下了 #{cur.lastrowid} [{a.kind}] {short(a.text)}")
+        mark = "" if tier == "S0" else f" [{tier}]"
+        print(f"记下了 #{cur.lastrowid} [{a.kind}]w{a.weight}{mark} {short(a.text)}")
 
 
 def cmd_search(a):
@@ -67,7 +109,9 @@ def cmd_list(a):
         rows = c.execute("SELECT * FROM memory ORDER BY id DESC LIMIT ?", (a.n,)).fetchall()
     for r in rows:
         tags = f" ({r['tags']})" if r["tags"] else ""
-        print(f"#{r['id']} [{r['kind']}]w{r['weight']}{tags} {short(r['body'], 70)}")
+        tier = r["sensitivity_tier"] if "sensitivity_tier" in r.keys() else "S0"
+        mark = "" if tier == "S0" else f" [{tier}]"
+        print(f"#{r['id']} [{r['kind']}]w{r['weight']}{mark}{tags} {short(r['body'], 70)}")
 
 
 def cmd_forget(a):
@@ -211,6 +255,9 @@ s.add_argument("-k", "--kind", default="fact", choices=["fact", "pref", "event",
 s.add_argument("-w", "--weight", type=int, default=3, choices=range(1, 6))
 s.add_argument("-t", "--tags")
 s.add_argument("-s", "--source")
+s.add_argument("--subject", help="挂到某个主体（不存在会自动建）")
+s.add_argument("--sensitivity", choices=["S0", "S1", "S2"], help="强制指定敏感级，默认自动判")
+s.add_argument("--allow-sensitive", action="store_true", help="确认写入 S2 高敏内容")
 s.set_defaults(func=cmd_add)
 
 s = sub.add_parser("search", help="搜")

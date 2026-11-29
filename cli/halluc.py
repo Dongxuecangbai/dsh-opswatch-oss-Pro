@@ -19,7 +19,7 @@ DB = os.environ.get("OPS_DB", os.path.join(os.path.expanduser("~"), ".opswatch",
 # 形态规则：name -> (触发正则, 说明)
 RULES = [
     ("无来源具体数字",
-     re.compile(r"(?<!据)(\d[\d,.]*\s*(%|％|天|条|万|亿|元|小时|分钟|倍|次|人))"),
+     re.compile(r"(?<!据)(\d[\d,.]*\s*(%|％|天|条|万|亿|元|小时|分钟|倍|次|人|个|秒|度|GB|MB|KB|米|公里|公斤|岁|页|行|字))"),
      "有具体数字。检查上下文里有没有 据/来源/实测/日志/文件 之类的出处；没有就标序号让用户核实。"),
     ("绝对化断言",
      re.compile(r"(一定|必然|绝对|百分百|100%|永远(都)?(不会|是)|从不)"),
@@ -42,6 +42,18 @@ RULES = [
     ("格式幻觉",
      re.compile(r"(--[a-z][a-z-]{2,}|\b[A-Za-z_]+\(\)\s*(参数|返回))"),
      "命令参数或函数名要跑一次/查文档确认存在。"),
+    ("静默补全",
+     re.compile(r"(路径|端口|地址|目录|账号)[^。]{0,6}(用|按|填|设)[^。]{0,10}(/|\d)"),
+     "这些参数用户没给，是模型补的。标成假设，或直接问。"),
+    ("实体混淆",
+     re.compile(r"(项目|库|工具|服务|人)[^。]{0,20}(是同一个|就是那个|等于同一个)"),
+     "先确认指代是哪个项目/哪个版本，再往下说。"),
+    ("工具串台",
+     re.compile(r"(另一次|另一台|上一轮|上次跑)[^。]{0,12}(算出|得到|显示|报了)"),
+     "对不上的数值别混用，回到本轮工具输出核对。"),
+    ("数字漂移",
+     re.compile(r"(刚才|前面|之前)[^。]{0,10}(说|是)[^。]{0,6}\d+[^。]{0,10}(现在|改口|又)[^。]{0,6}\d+"),
+     "同一对象前后数字不一致，以最早有出处的为准并标注。"),
 ]
 
 
@@ -91,6 +103,8 @@ def cmd_check(a):
         hits.append((name, m.group(0), advice))
     if not hits:
         print("没扫出已知形态。注意：扫不出不等于没问题，没证据的结论照样是幻觉。")
+        if a.strict:
+            raise SystemExit(0)
         return
     c = open_db(True)
     for name, snippet, advice in hits:
@@ -98,10 +112,12 @@ def cmd_check(a):
         sev = row["severity"] if row else "?"
         print(f"▸ {name}（{sev}★）命中：{snippet[:40]!r}")
         print(f"   改法：{row['fix'] if row else advice}")
-        if row:
+        if row and not a.no_count:
             c.execute("UPDATE hallucination SET hits = hits + 1 WHERE name = ?", (name,))
     c.commit()
     print(f"-- 命中 {len(hits)} 处，按上面逐条改；改完再跑一遍")
+    if a.strict:
+        raise SystemExit(1)
 
 
 def cmd_stats(a):
@@ -125,7 +141,12 @@ def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     pl = sub.add_parser("list"); pl.add_argument("--severity", type=int, default=1); pl.set_defaults(fn=cmd_list)
-    pc = sub.add_parser("check"); pc.add_argument("text", nargs="?", default=""); pc.add_argument("--file"); pc.set_defaults(fn=cmd_check)
+    pc = sub.add_parser("check")
+    pc.add_argument("text", nargs="?", default="")
+    pc.add_argument("--file")
+    pc.add_argument("--strict", action="store_true", help="命中时退出码 1（可当 CI 闸门）")
+    pc.add_argument("--no-count", action="store_true", help="不累加 hits 统计")
+    pc.set_defaults(fn=cmd_check)
     ps = sub.add_parser("stats"); ps.set_defaults(fn=cmd_stats)
     pd = sub.add_parser("seed"); pd.set_defaults(fn=cmd_seed)
     a = p.parse_args()

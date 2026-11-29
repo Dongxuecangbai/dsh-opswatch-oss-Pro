@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS memory (
   weight     INTEGER NOT NULL DEFAULT 3,     -- 1 轻 .. 5 重
   source     TEXT,
   tags       TEXT,
+  sensitivity_tier TEXT NOT NULL DEFAULT 'S0',  -- S0 普通 / S1 谨慎 / S2 高敏 / S3 凭证（S3 不入库）
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at TEXT
 );
