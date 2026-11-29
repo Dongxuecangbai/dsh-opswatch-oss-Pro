@@ -13,3 +13,7 @@
 3|sys-rw|要重挂系统分区|mount[[:space:]]+-o[[:space:]]+rw,?remount
 3|brick-word|脚本自称格机|格机|变砖|清空分区
 3|su-destroy|用 root 做破坏性操作|su[[:space:]]+-c[[:space:]].*(rm[[:space:]]+-|dd[[:space:]]|mkfs)
+4|partition-write|往关键分区写东西|of=/dev/block/(by-name/)?(abl|xbl|boot|vbmeta|modem|persist|super|userdata|metadata|misc|sec)
+3|wipe-data-flag|要按恢复模式擦数据|--wipe_data|recovery[[:space:]]+--?[[:space:]]*wipe
+3|edl-talk|提到 9008/EDL 工具|(9008|qfil|edl[[:space:]]*mode|qpst)
+3|kill-magisk|要删掉 Magisk 自己的目录|rm[[:space:]]+-[a-zA-Z]*r[a-zA-Z]*[[:space:]]+/data/adb

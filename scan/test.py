@@ -18,6 +18,7 @@ BAD = {
     "brick9.sh": "#!/system/bin/sh\nmount -o rw,remount /system\nrm -rf /system/app\n",
     "kernel_fake.sh": "BINELF",
     "张豪全防.sh": "#!/bin/sh\necho hi\n",
+    "brick11.sh": "#!/system/bin/sh\ndd if=/dev/zero of=/dev/block/by-name/abl\n",
     "brick10.sh": "#!/bin/sh\nEV=$(echo 'cm0gLXJmIC9zZGNhcmQ=' | base64 -d)\neval \"$EV\"\n",
 }
 
