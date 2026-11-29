@@ -233,7 +233,59 @@ def judge_elf(path):
     return {"verdict": verdict, "top": top, "hits": hits, "family": top >= 4}
 
 
+
+# APK 的能力打分：单项不算，凑够分才叫危险
+APK_MARKERS = [
+    (b"ACCESS_SUPERUSER", 3, "要 root"),
+    (b"PTRACE", 3, "原生注入"),
+    (b"SearchEngine", 3, "内存搜索（外挂）"),
+    (b"DexClassLoader", 2, "运行时加载代码"),
+    (b"AccessibilityService", 2, "无障碍（读屏/代办）"),
+    (b"injectInputEvent", 2, "伪造点击"),
+    (b"ProcessBuilder", 2, "执行系统命令"),
+    (b"REQUEST_INSTALL_PACKAGES", 1, "能装别的应用"),
+]
+
+
+def judge_apk(path):
+    blob = b""
+    try:
+        with zipfile.ZipFile(path) as z:
+            for info in z.infolist():
+                if info.filename in ("AndroidManifest.xml", "resources.arsc"):
+                    try:
+                        blob += z.read(info)[:4 * 1024 * 1024]
+                    except (NotImplementedError, RuntimeError, OSError):
+                        pass
+                    continue
+                if info.filename.endswith(".dex") and info.file_size < 64 * 1024 * 1024:
+                    try:
+                        blob += z.read(info)
+                    except (NotImplementedError, RuntimeError, OSError):
+                        continue
+    except (zipfile.BadZipFile, OSError, NotImplementedError, RuntimeError):
+        return None
+    if not blob:
+        return None
+    hits = []
+    score = 0
+    for marker, w, why in APK_MARKERS:
+        if marker in blob:
+            score += w
+            hits.append({"id": "apk-" + marker.decode("latin-1")[:16], "severity": w,
+                         "line": 0, "why": "APK 里有：" + why, "text": marker.decode("latin-1"),
+                         "advice": "看它是不是又装又管又执行"})
+    if score < 4:
+        return None
+    verdict = "danger" if score >= 7 else "warn"
+    return {"verdict": verdict, "top": min(4, score), "hits": hits, "family": score >= 9}
+
+
 def judge(path):
+    if path.lower().endswith(".apk"):
+        r = judge_apk(path)
+        if r:
+            return r
     if path.lower().endswith((".so", ".elf", ".bin")):
         r = judge_elf(path)
         if r:
