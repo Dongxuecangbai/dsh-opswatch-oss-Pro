@@ -106,6 +106,33 @@ def main():
         clean = b"rm -rf" not in data
         print(("ok   " if clean else "FAIL ") + "内容已覆盖")
         fail += 0 if clean else 1
+
+    # 压缩包：里面藏着格机脚本
+    import zipfile
+    zpath = os.path.join(tmp, "mod.zip")
+    with zipfile.ZipFile(zpath, "w") as z:
+        z.writestr("README.md", "hello")
+        z.writestr("system/x.sh", "#!/system/bin/sh" + chr(10) + "rm -rf /sdcard/*" + chr(10))
+    r = run("scan", zpath, "--json")
+    row = json.loads(r.stdout)[0]
+    print(("ok   " if row["verdict"] == "danger" else "FAIL ") + "压缩包里的脚本能查出来")
+    fail += 0 if row["verdict"] == "danger" else 1
+
+    # 指纹：录过哈希就直接认
+    sample = os.path.join(tmp, "sample.sh")
+    open(sample, "w").write("#!/bin/sh" + chr(10) + "echo nothing" + chr(10))
+    run("addhash", sample, "--name", "测试样本")
+    row = json.loads(run("scan", sample, "--json").stdout)[0]
+    hit = any(h["id"] == "sig-hash" for h in row["hits"])
+    print(("ok   " if hit and row["verdict"] == "danger" else "FAIL ") + "录指纹后能认出来")
+    fail += 0 if hit else 1
+
+    # inspect 只看不跑
+    out = run("inspect", zpath).stdout
+    okk = "SHA256" in out and "包内" in out
+    print(("ok   " if okk else "FAIL ") + "inspect 能出指纹与包内容")
+    fail += 0 if okk else 1
+
     print("FAILED=" + str(fail))
 
 main()

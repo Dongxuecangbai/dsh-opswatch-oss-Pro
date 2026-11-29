@@ -46,12 +46,20 @@ judge() {
     *张豪*|*全防*)
       _top=4; _id="brick-filename"; _why="文件名带格机圈的名字" ;;
   esac
+  # 指纹：见过的样本记进 common/hashes.txt，一行「sha256 名字」
+  if [ -f "$MODDIR/common/hashes.txt" ] && command -v sha256sum >/dev/null 2>&1; then
+    _h=$(sha256sum "$_f" 2>/dev/null | awk '{print $1}')
+    if [ -n "$_h" ]; then
+      _known=$(grep -i "^$_h" "$MODDIR/common/hashes.txt" 2>/dev/null | head -1 | cut -d' ' -f2-)
+      if [ -n "$_known" ]; then _top=5; _id="sig-hash"; _why="命中已知样本：$_known"; fi
+    fi
+  fi
   echo "$_top|$_id|$_why"
 }
 
 is_family() {
   case "$1" in
-    binary-script|brick-filename|b64-eval) return 0 ;;
+    binary-script|brick-filename|b64-eval|sig-hash) return 0 ;;
   esac
   return 1
 }

@@ -10,7 +10,7 @@
 
 判据是启发式：命中只说明「这脚本像会干坏事」，不是判决。
 """
-import argparse, hashlib, json, os, re, shutil, stat, sys, time
+import argparse, hashlib, json, os, re, shutil, stat, sys, time, zipfile
 from datetime import datetime
 
 HOME = os.environ.get("DSH_SCAN_HOME") or os.path.expanduser("~/.opswatch")
@@ -63,6 +63,16 @@ RULES = [
 ]
 
 SCRIPT_EXT = {".sh", ".bash", ".zsh", ".py", ".bin", ".command"}
+ARCHIVE_EXT = {".zip", ".apk", ".jar"}
+
+# 指纹库：见过的样本记 sha256；没样本也认家族标记
+SIGN = {}
+SIGN_PATH = os.environ.get("DSH_SCAN_SIG") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "signatures.json")
+try:
+    with open(SIGN_PATH, "r", encoding="utf-8") as _f:
+        SIGN = json.load(_f)
+except (OSError, ValueError):
+    SIGN = {}
 MAX_READ = 256 * 1024
 
 
@@ -91,6 +101,62 @@ def is_script(path):
 BINARY_MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 
 
+def sha256_of(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def is_archive(path):
+    return os.path.splitext(path)[1].lower() in ARCHIVE_EXT
+
+
+def judge_archive(path):
+    """压缩包：拆开看里面的脚本，有高危就算整个包高危。"""
+    hits = []
+    names = []
+    try:
+        with zipfile.ZipFile(path) as z:
+            for info in z.infolist():
+                if info.is_dir() or info.file_size > 4 * 1024 * 1024:
+                    continue
+                name = info.filename
+                low = name.lower()
+                inner = z.read(info)[:MAX_READ]
+                if low.endswith(tuple(SCRIPT_EXT)) or inner[:2] == b"#!":
+                    try:
+                        text = inner.decode("utf-8", "replace")
+                    except Exception:
+                        text = ""
+                    for rid, sev, rx, why, advice in RULES:
+                        if re.search(rx, text, re.I | re.M):
+                            hits.append({"id": rid, "severity": sev, "line": 0,
+                                         "why": "包内 " + name + "：" + why,
+                                         "text": name, "advice": advice})
+                            names.append(name)
+                            break
+    except (zipfile.BadZipFile, OSError):
+        return {"verdict": "skip", "hits": [], "family": False, "reason": "不是能读的压缩包"}
+    base = os.path.basename(path).lower()
+    if "张豪" in base or "全防" in base:
+        hits.append({"id": "brick-filename", "severity": 4, "line": 0,
+                     "why": "包名带格机圈的名字", "text": base, "advice": "别装"})
+    digest = sha256_of(path)
+    if digest and digest in (SIGN.get("hashes") or {}):
+        hits.append({"id": "sig-hash", "severity": 5, "line": 0,
+                     "why": "命中已知样本指纹：" + str(SIGN["hashes"][digest]),
+                     "text": digest[:16], "advice": "已知样本，直接处理"})
+    top = max([h["severity"] for h in hits], default=0)
+    verdict = "danger" if top >= 4 else "warn" if top == 3 else "note" if top == 2 else "clean"
+    family = any(h["id"] in ("brick-filename", "sig-hash") for h in hits)
+    return {"verdict": verdict, "top": top, "hits": hits, "family": family}
+
+
 def is_binary(path):
     """编译过的可执行文件被改成 .sh 后缀——这是这波格机的主手法。"""
     try:
@@ -115,6 +181,8 @@ def read_text(path):
 
 
 def judge(path):
+    if is_archive(path):
+        return judge_archive(path)
     text = read_text(path)
     if text is None:
         return {"verdict": "skip", "hits": [], "reason": "读不了"}
@@ -151,6 +219,20 @@ def judge(path):
         family = True
     if any(h["id"] in ("brick-name", "brick-filename", "binary-script") for h in hits):
         family = True
+    digest = sha256_of(path)
+    known = (SIGN.get("hashes") or {})
+    if digest and digest in known:
+        hits.append({"id": "sig-hash", "severity": 5, "line": 0,
+                     "why": "命中已知样本指纹：" + str(known[digest]),
+                     "text": digest[:16], "advice": "已知样本，直接处理，别犹豫"})
+        family = True
+    for s in (SIGN.get("strings") or []):
+        if s and s in text:
+            hits.append({"id": "sig-string", "severity": 4, "line": 0,
+                         "why": "正文带已知家族标记：" + s,
+                         "text": s, "advice": "家族特征，按高危处理"})
+            family = True
+            break
     top = max([h["severity"] for h in hits], default=0)
     verdict = "danger" if top >= 4 else "warn" if top == 3 else "note" if top == 2 else "clean"
     return {"verdict": verdict, "top": top, "hits": hits, "family": family}
@@ -207,6 +289,76 @@ def destroy(path):
     return killed, "ok"
 
 
+def cmd_inspect(a):
+    """只看不跑：样本是什么、里面有什么、命中哪些规则。别执行它。"""
+    path = a.path
+    if not os.path.exists(path):
+        sys.exit("路径不存在：" + path)
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        head = f.read(8)
+    if head.startswith(b"\x7fELF"):
+        kind = "ELF 可执行"
+        bits = "64 位" if head[4:5] == b"\x02" else "32 位"
+        kind += "（" + bits + "）"
+    elif head.startswith(b"MZ"):
+        kind = "Windows PE"
+    elif head[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        kind = "Mach-O"
+    elif head.startswith(b"PK"):
+        kind = "ZIP/APK"
+    elif head[:2] == b"#!":
+        kind = "文本脚本"
+    else:
+        kind = "未知"
+    print("文件：" + path)
+    print("大小：" + str(size) + " 字节")
+    print("类型：" + kind)
+    print("SHA256：" + str(sha256_of(path)))
+    if is_archive(path):
+        try:
+            with zipfile.ZipFile(path) as z:
+                names = [n for n in z.namelist() if not n.endswith("/")]
+            print("包内 " + str(len(names)) + " 个文件：")
+            for n in names[:20]:
+                print("  " + n)
+            print("  脚本：" + ", ".join([n for n in names if n.lower().endswith(tuple(SCRIPT_EXT))][:10]) or "  脚本：无")
+        except (zipfile.BadZipFile, OSError) as e:
+            print("包读不了：" + str(e))
+    else:
+        text = read_text(path)
+        if text:
+            for token in ("/dev/block", "dd ", "mkfs", "reboot", "pm clear", "base64", "eval", "curl", "wget", "张豪", "全防"):
+                if token in text:
+                    print("  出现关键词：" + token)
+    r = judge(path)
+    print("判定：" + r["verdict"] + "（最高 " + str(r.get("top", 0)) + "★）")
+    for h in r["hits"][:6]:
+        print("  [" + str(h["severity"]) + "★] " + h["why"] + "：" + str(h.get("text", ""))[:60])
+    print("提醒：这是静态看，别执行；要加指纹就 python3 scanner.py addhash " + path)
+
+
+def cmd_addhash(a):
+    """把样本的指纹记进 signatures.json，以后同文件直接认。"""
+    digest = sha256_of(a.path)
+    if not digest:
+        sys.exit("读不了：" + a.path)
+    ensure()
+    path = SIGN_PATH
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {"hashes": {}, "strings": []}
+    data.setdefault("hashes", {})
+    data.setdefault("strings", [])
+    data["hashes"][digest] = a.name or os.path.basename(a.path)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    print("记下了 " + digest[:16] + "… → " + (a.name or os.path.basename(a.path)))
+    print("指纹文件：" + path)
+
+
 def cmd_scan(a):
     target = a.path
     if not os.path.exists(target):
@@ -218,7 +370,7 @@ def cmd_scan(a):
                 p = os.path.join(root, n)
                 if a.since and os.path.getmtime(p) < a.since:
                     continue
-                if is_script(p):
+                if is_script(p) or is_archive(p):
                     files.append(p)
     else:
         files = [target]
@@ -337,6 +489,8 @@ s = sub.add_parser("scan"); s.add_argument("path"); s.add_argument("--apply", ac
 s.add_argument("--destroy", action="store_true", help="格机家族直接覆盖内容（不可恢复）")
 s.add_argument("--json", action="store_true"); s.add_argument("--since", type=float, default=0)
 s.set_defaults(fn=cmd_scan)
+s = sub.add_parser("inspect"); s.add_argument("path"); s.set_defaults(fn=cmd_inspect)
+s = sub.add_parser("addhash"); s.add_argument("path"); s.add_argument("--name"); s.set_defaults(fn=cmd_addhash)
 s = sub.add_parser("list"); s.set_defaults(fn=cmd_list)
 s = sub.add_parser("restore"); s.add_argument("--path", required=True); s.set_defaults(fn=cmd_restore)
 s = sub.add_parser("watch"); s.add_argument("path"); s.add_argument("--interval", type=int, default=20)
