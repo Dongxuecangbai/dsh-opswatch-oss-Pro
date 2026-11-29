@@ -123,6 +123,28 @@ check('S3 凭证被拦（rc 2）', m1.rc === 2, String(m1.rc) + ' ' + m1.out.sli
 const m2 = run([path.join(REPO, 'cli/memo.py'), 'add', '最近在吃舍曲林', '-k', 'fact'])
 check('S1 标记后入库', m2.rc === 0 && /\[S1\]/.test(m2.out), m2.out.slice(0, 60))
 
+// 10. 第三轮补测：去重、变形凭证、超长、并发
+const factCount = (like) => {
+  const db = new DatabaseSync(path.join(TMP, '.opswatch', 'facts.db'))
+  const n = db.prepare('SELECT COUNT(*) n FROM memory WHERE body LIKE ?').get('%' + like + '%').n
+  db.close()
+  return n
+}
+run([path.join(REPO, 'cli/memo.py'), 'add', '验证去重条目', '-k', 'fact'])
+const d2 = run([path.join(REPO, 'cli/memo.py'), 'add', '验证去重条目', '-k', 'fact'])
+check('重复事实不堆条', /已经有了/.test(d2.out) && factCount('验证去重条目') === 1, d2.out.slice(0, 40))
+const m3 = run([path.join(REPO, 'cli/memo.py'), 'add', '她的暗号是 hk-2210', '-k', 'fact'])
+check('变形凭证被拦（rc 2）', m3.rc === 2, String(m3.rc))
+const m4 = run([path.join(REPO, 'cli/memo.py'), 'add', '长'.repeat(3000), '-k', 'fact'])
+check('超长拒收（rc 2）', m4.rc === 2, String(m4.rc))
+const { spawn } = await import('node:child_process')
+const codes = await Promise.all(Array.from({ length: 8 }, (_, i) => new Promise((res) => {
+  spawn('python3', [path.join(REPO, 'cli/memo.py'), 'add', '并发' + i, '-k', 'event'], { env: env2, stdio: 'ignore' })
+    .on('close', (c) => res(c))
+})))
+check('并发 8 条无报错', codes.every((c) => c === 0), codes.join(','))
+check('并发 8 条全入库', factCount('并发') === 8, String(factCount('并发')))
+
 console.log('---')
 console.log(fail === 0 ? 'PASS ' + pass : 'FAILED ' + fail + ' / ' + pass)
 fs.rmSync(TMP, { recursive: true, force: true })

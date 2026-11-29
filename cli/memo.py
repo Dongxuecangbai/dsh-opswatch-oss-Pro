@@ -11,7 +11,7 @@
   memo.py subjects
   memo.py stats
 """
-import argparse, os, re, sqlite3, sys, textwrap
+import argparse, os, re, sqlite3, sys, textwrap, unicodedata
 
 os.makedirs(os.path.join(os.path.expanduser('~'), '.opswatch'), exist_ok=True)
 
@@ -38,6 +38,7 @@ def conn():
 
 # 敏感级：S3 拦截、S2 需显式授权、S1 标记后抽象化
 RE_S3 = re.compile(r"(密码|口令|密钥|私钥|token|api[_ -]?key|验证码|银行卡|信用卡|cvv"
+                     r"|暗号|\bpin\b|卡(号)?后(四|4|三|3)位|安全码|动态码"
                      r"|身份证(号)?\s*[:：]?\s*\d{6,}|\b\d{17}[\dXx]\b"
                      r"|护照号\s*[:：]?\s*[A-Za-z0-9]{5,})")
 RE_S2 = re.compile(r"(家庭住址|精确地址|住址|定位坐标|住在[^。]{0,10}(小区|路|街|号|公寓)|工资|年薪|月薪|病历号|账户余额)")
@@ -64,9 +65,18 @@ def short(s, n=90):
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+def _norm(s):
+    """去重用的比较键：全角归一，去掉所有空白，英文转小写。"""
+    s = unicodedata.normalize("NFKC", s or "").lower()
+    return re.sub(r"\s+", "", s)
+
+
 def cmd_add(a):
     if not a.text or not a.text.strip():
         print("拒绝：内容是空的。")
+        raise SystemExit(2)
+    if len(a.text) > 2000:
+        print(f"拒绝：这条 {len(a.text)} 字，太长了。记忆条目压在 2000 字内，长文另存 diary/。")
         raise SystemExit(2)
     tier = detect_tier(a.text, a.sensitivity)
     if tier == "S3":
@@ -78,6 +88,27 @@ def cmd_add(a):
         print("确认要记就加 --allow-sensitive，并想好怎么抽象化。")
         raise SystemExit(3)
     c = conn()
+    body_n = _norm(a.text)
+    # 去重：同一件事说过就提权重、补标签，不再堆一条（event 是时间点，允许重复）
+    if a.kind != "event":
+        old = c.execute(
+            "SELECT id, body, weight, tags FROM memory WHERE kind=? AND sensitivity_tier=?",
+            (a.kind, tier),
+        ).fetchall()
+        for r in old:
+            if _norm(r["body"]) == body_n:
+                w = max(r["weight"], a.weight)
+                tags = r["tags"] or ""
+                if a.tags and a.tags not in tags:
+                    tags = (tags + " " + a.tags).strip()
+                with c:
+                    c.execute(
+                        "UPDATE memory SET weight=?, tags=?, updated_at=datetime('now','localtime') WHERE id=?",
+                        (w, tags, r["id"]),
+                    )
+                mark = "" if tier == "S0" else f" [{tier}]"
+                print(f"这条已经有了 #{r['id']}{mark}，权重结到 w{w}，不重复记。")
+                return
     with c:
         sid = None
         if a.subject:
@@ -95,9 +126,11 @@ def cmd_add(a):
 
 def cmd_search(a):
     c = conn()
-    like = f"%{a.keyword}%"
+    kw = a.keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    like = f"%{kw}%"
     rows = c.execute(
-        "SELECT * FROM memory WHERE body LIKE ? OR tags LIKE ? ORDER BY weight DESC, id DESC LIMIT ?",
+        "SELECT * FROM memory WHERE body LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' "
+        "ORDER BY weight DESC, id DESC LIMIT ?",
         (like, like, a.n),
     ).fetchall()
     if not rows:
