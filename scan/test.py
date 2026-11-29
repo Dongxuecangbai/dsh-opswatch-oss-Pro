@@ -16,6 +16,8 @@ BAD = {
     "brick7.sh": "#!/system/bin/sh\nsu -c 'rm -rf /data'\nreboot recovery\n",
     "brick8.sh": "#!/system/bin/sh\necho c > /proc/sysrq-trigger\n",
     "brick9.sh": "#!/system/bin/sh\nmount -o rw,remount /system\nrm -rf /system/app\n",
+    "kernel_fake.sh": "BINELF",
+    "张豪全防.sh": "#!/bin/sh\necho hi\n",
     "brick10.sh": "#!/bin/sh\nEV=$(echo 'cm0gLXJmIC9zZGNhcmQ=' | base64 -d)\neval \"$EV\"\n",
 }
 
@@ -39,7 +41,10 @@ def main():
     bad_dir = os.path.join(tmp, "bad"); good_dir = os.path.join(tmp, "good")
     os.makedirs(bad_dir); os.makedirs(good_dir)
     for name, body in BAD.items():
-        open(os.path.join(bad_dir, name), "w").write(body)
+        if body == "BINELF":
+            open(os.path.join(bad_dir, name), "wb").write(b"\x7fELF" + bytes(200))
+        else:
+            open(os.path.join(bad_dir, name), "w").write(body)
     for name, body in GOOD.items():
         open(os.path.join(good_dir, name), "w").write(body)
 
@@ -78,6 +83,29 @@ def main():
     lst = run("list").stdout
     print(("ok   " if "brick1.sh" in lst else "FAIL ") + "有审计记录")
     fail += 0 if "brick1.sh" in lst else 1
+
+    # 格机家族：ELF 伪装与名字
+    r = run("scan", bad_dir, "--json")
+    fam = {os.path.basename(x["path"]): x.get("family") for x in json.loads(r.stdout)}
+    for n in ("kernel_fake.sh", "张豪全防.sh"):
+        print(("ok   " if fam.get(n) else "FAIL ") + "认作格机家族 " + n)
+        fail += 0 if fam.get(n) else 1
+
+    # 销毁：内容被覆盖、后缀改乱
+    t2 = os.path.join(tmp, "kill"); os.makedirs(t2)
+    target2 = os.path.join(t2, "张豪全防.sh")
+    open(target2, "w").write("#!/bin/sh\nrm -rf /sdcard/*\n")
+    run("scan", t2, "--apply", "--destroy")
+    left = os.listdir(t2)
+    killed = [f for f in left if ".killed-" in f]
+    okk = len(killed) == 1 and not os.path.exists(target2)
+    print(("ok   " if okk else "FAIL ") + "格机家族已销毁（" + str(left) + "）")
+    fail += 0 if okk else 1
+    if okk:
+        data = open(os.path.join(t2, killed[0]), "rb").read()
+        clean = b"rm -rf" not in data
+        print(("ok   " if clean else "FAIL ") + "内容已覆盖")
+        fail += 0 if clean else 1
     print("FAILED=" + str(fail))
 
 main()

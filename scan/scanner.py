@@ -20,6 +20,8 @@ QDIR = os.path.join(HOME, "quarantine")
 # (编号, 级别, 正则, 说明, 建议)
 # 级别：4 高危→拦 3 可疑→提醒 2 提示→只记
 RULES = [
+    # 编译好的程序改名成 .sh：文本扫不出来，只能看文件头
+    ("brick-name", 4, r"(张豪|全防|防格机内核)", "格机圈的名字", "这类名字的脚本在 root 圈就是格机代称，别赌"),
     ("wipe-root", 4, r"rm\s+-[a-z]*r[a-z]*f?\s*/(\s|$|\*|;|&|\||'|\")",
      "要删根目录", "格机脚本常见第一步，删掉就回不来了"),
     ("wipe-sdcard", 4, r"""rm\s+-[a-z]*r[a-z]*\s+/(sdcard|storage|data|system)(\s|$|\*|/\*|;|['"]|/\s*$)""",
@@ -85,6 +87,19 @@ def is_script(path):
         return False
 
 
+
+BINARY_MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+
+
+def is_binary(path):
+    """编译过的可执行文件被改成 .sh 后缀——这是这波格机的主手法。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return False
+    return any(head.startswith(m) for m in BINARY_MAGIC)
+
 def read_text(path):
     try:
         with open(path, "rb") as f:
@@ -122,9 +137,23 @@ def judge(path):
         hits.append({"id": "eval-fetch", "severity": 4, "line": 0,
                      "why": "下载内容交给 eval", "text": "eval + curl/wget",
                      "advice": "等于闭眼执行远端内容"})
+    family = False
+    if is_binary(path):
+        hits.append({"id": "binary-script", "severity": 4, "line": 0,
+                     "why": "这个 .sh 其实是编译好的可执行文件", "text": "ELF/PE/Mach-O",
+                     "advice": "文本扫不到命令，只能反汇编；这波黑砖就是这么来的"})
+        family = True
+    base = os.path.basename(path).lower()
+    if "张豪" in base or "全防" in base:
+        hits.append({"id": "brick-filename", "severity": 4, "line": 0,
+                     "why": "文件名带格机圈的名字", "text": base,
+                     "advice": "格机脚本常用这种命名，别赌"})
+        family = True
+    if any(h["id"] in ("brick-name", "brick-filename", "binary-script") for h in hits):
+        family = True
     top = max([h["severity"] for h in hits], default=0)
     verdict = "danger" if top >= 4 else "warn" if top == 3 else "note" if top == 2 else "clean"
-    return {"verdict": verdict, "top": top, "hits": hits}
+    return {"verdict": verdict, "top": top, "hits": hits, "family": family}
 
 
 def log(rec):
@@ -157,6 +186,27 @@ def quarantine(path, hits):
     return blocked, copy, "ok"
 
 
+
+def destroy(path):
+    """格杀勿论：内容覆盖成随机字节、后缀改乱。不可恢复，事前要确认是这波的东西。"""
+    ensure()
+    try:
+        size = min(os.path.getsize(path), 4 * 1024 * 1024)
+        with open(path, "r+b") as f:
+            f.write(os.urandom(size))
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        return None, "覆盖失败：" + str(e)
+    killed = path + ".killed-" + os.urandom(3).hex()
+    try:
+        os.replace(path, killed)
+        os.chmod(killed, 0)
+    except OSError as e:
+        return None, "改名失败：" + str(e)
+    return killed, "ok"
+
+
 def cmd_scan(a):
     target = a.path
     if not os.path.exists(target):
@@ -178,8 +228,12 @@ def cmd_scan(a):
         r["path"] = p
         results.append(r)
         if a.apply and r["verdict"] == "danger":
-            blocked, copy, err = quarantine(p, r["hits"])
-            r["action"] = {"blocked": blocked, "copy": copy, "error": err}
+            if a.destroy and r.get("family"):
+                killed, err = destroy(p)
+                r["action"] = {"killed": killed, "error": err}
+            else:
+                blocked, copy, err = quarantine(p, r["hits"])
+                r["action"] = {"blocked": blocked, "copy": copy, "error": err}
         log({"path": p, "verdict": r["verdict"], "hits": [h["id"] for h in r["hits"]],
              "action": r.get("action")})
     if a.json:
@@ -199,7 +253,9 @@ def cmd_scan(a):
             print(f"  第 {h['line']} 行 {h['why']}：{h['text']}")
             print(f"    为什么拦：{h['advice']}")
         act = r.get("action")
-        if act and act.get("blocked"):
+        if act and act.get("killed"):
+            print(f"  我做了什么：内容已覆盖成随机字节，改名为 {os.path.basename(act['killed'])}（不可恢复）")
+        elif act and act.get("blocked"):
             print(f"  我做了什么：改名为 {os.path.basename(act['blocked'])}、去掉执行权限"
                   + (f"、副本留在 {act['copy']}" if act.get("copy") else ""))
             print(f"  怎么恢复：python3 scanner.py restore --path {r['path']}")
@@ -278,6 +334,7 @@ def cmd_watch(a):
 p = argparse.ArgumentParser(prog="scanner")
 sub = p.add_subparsers(dest="cmd", required=True)
 s = sub.add_parser("scan"); s.add_argument("path"); s.add_argument("--apply", action="store_true")
+s.add_argument("--destroy", action="store_true", help="格机家族直接覆盖内容（不可恢复）")
 s.add_argument("--json", action="store_true"); s.add_argument("--since", type=float, default=0)
 s.set_defaults(fn=cmd_scan)
 s = sub.add_parser("list"); s.set_defaults(fn=cmd_list)
