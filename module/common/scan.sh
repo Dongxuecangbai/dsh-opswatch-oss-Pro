@@ -5,6 +5,7 @@
 QDIR="$DSH_SCAN_HOME/quarantine"
 LOG="$DSH_SCAN_HOME/scan.log"
 [ -z "$RULES" ] && RULES="$MODDIR/common/rules.list"
+WL="$DSH_SCAN_HOME/whitelist.txt"
 
 notify() {
   if command -v cmd >/dev/null 2>&1; then
@@ -63,7 +64,7 @@ judge() {
 
 is_family() {
   case "$1" in
-    binary-script|brick-filename|b64-eval|sig-hash|partition-open-w) return 0 ;;
+    binary-script|brick-filename|b64-eval|sig-hash|partition-open-w|blk-tools|debugfs-w|mount-part|part-any-write|wipe-sysdir|dd-part|mkfs) return 0 ;;
   esac
   return 1
 }
@@ -104,6 +105,16 @@ destroy_file() {
   return 1
 }
 
+
+# 白名单：一行一个，sha256 或绝对路径
+wl_hit() {
+  [ -f "$WL" ] || return 1
+  grep -qxF "$1" "$WL" 2>/dev/null && return 0
+  _h=$(sha256sum "$1" 2>/dev/null | awk '{print $1}')
+  [ -n "$_h" ] && grep -qxF "$_h" "$WL" 2>/dev/null && return 0
+  return 1
+}
+
 scan_file() {
   _f="$1"
   [ -f "$_f" ] || return 0
@@ -114,6 +125,10 @@ scan_file() {
   _id=${_rest%%|*}
   _why=${_rest#*|}
   [ "$_sev" -ge 3 ] || return 0
+  if [ "$APPLY" = "1" ] && wl_hit "$_f"; then
+    logline "SKIP $_f | 在白名单里，没动它，搞坏了算用户的"
+    return 0
+  fi
   if [ "$_sev" -ge 4 ]; then
     if [ "$APPLY" != "1" ]; then
       logline "DANGER $_f | 只记录未处理，原因：$_why"

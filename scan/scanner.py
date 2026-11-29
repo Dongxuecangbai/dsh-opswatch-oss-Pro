@@ -506,6 +506,58 @@ def cmd_addhash(a):
     print("指纹文件：" + path)
 
 
+
+WHITELIST = os.path.join(HOME, "scan-whitelist.txt")
+
+
+def load_wl():
+    """白名单：一行一个，sha256 或路径（目录前缀也行）。空行和 # 注释跳过。"""
+    out = []
+    try:
+        with open(WHITELIST, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    out.append(line)
+    except OSError:
+        pass
+    return out
+
+
+def wl_hit(path, wl):
+    digest = sha256_of(path)
+    ap = os.path.abspath(path)
+    for item in wl:
+        if item == digest or item == ap:
+            return item
+        if ap.startswith(item.rstrip("/") + "/"):
+            return item
+    return None
+
+
+
+def cmd_wl(a):
+    ensure()
+    lines = load_wl()
+    if a.action == "list":
+        if not lines:
+            print("白名单是空的：什么都不会放过。")
+        for x in lines:
+            print(" ", x)
+        return
+    if not a.value:
+        sys.exit("给个 sha256 或路径")
+    val = a.value
+    if a.action == "add":
+        if val not in lines:
+            lines.append(val)
+        print("加进白名单了。搞坏了别说我没提醒。")
+    else:
+        lines = [x for x in lines if x != val]
+        print("从白名单移除了。")
+    with open(WHITELIST, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + ("\n" if lines else ""))
+
 def cmd_scan(a):
     target = a.path
     if not os.path.exists(target):
@@ -526,7 +578,13 @@ def cmd_scan(a):
         r = judge(p)
         r["path"] = p
         results.append(r)
-        if a.apply and r["verdict"] == "danger":
+        wl = load_wl()
+        hit = wl_hit(p, wl) if wl else None
+        if hit:
+            r["action"] = {"whitelisted": hit}
+            log({"path": p, "verdict": r["verdict"], "hits": [h["id"] for h in r["hits"]],
+                 "action": {"whitelisted": hit}})
+        elif a.apply and r["verdict"] == "danger":
             if a.destroy and r.get("family"):
                 killed, err = destroy(p)
                 r["action"] = {"killed": killed, "error": err}
@@ -552,7 +610,9 @@ def cmd_scan(a):
             print(f"  第 {h['line']} 行 {h['why']}：{h['text']}")
             print(f"    为什么拦：{h['advice']}")
         act = r.get("action")
-        if act and act.get("killed"):
+        if act and act.get("whitelisted"):
+            print(f"  在白名单里（{act['whitelisted']}），没动它。搞坏了算你的。")
+        elif act and act.get("killed"):
             print(f"  我做了什么：内容已覆盖成随机字节，改名为 {os.path.basename(act['killed'])}（不可恢复）")
         elif act and act.get("blocked"):
             print(f"  我做了什么：改名为 {os.path.basename(act['blocked'])}、去掉执行权限"
@@ -638,6 +698,8 @@ s.add_argument("--json", action="store_true"); s.add_argument("--since", type=fl
 s.set_defaults(fn=cmd_scan)
 s = sub.add_parser("inspect"); s.add_argument("path"); s.set_defaults(fn=cmd_inspect)
 s = sub.add_parser("addhash"); s.add_argument("path"); s.add_argument("--name"); s.set_defaults(fn=cmd_addhash)
+s = sub.add_parser("whitelist"); s.add_argument("action", choices=["list", "add", "remove"])
+s.add_argument("value", nargs="?"); s.set_defaults(fn=cmd_wl)
 s = sub.add_parser("list"); s.set_defaults(fn=cmd_list)
 s = sub.add_parser("restore"); s.add_argument("--path", required=True); s.set_defaults(fn=cmd_restore)
 s = sub.add_parser("watch"); s.add_argument("path"); s.add_argument("--interval", type=int, default=20)
