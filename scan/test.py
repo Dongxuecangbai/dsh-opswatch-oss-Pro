@@ -41,6 +41,7 @@ def run(*args):
 def main():
     tmp = tempfile.mkdtemp()
     os.environ["DSH_SCAN_HOME"] = os.path.join(tmp, "home")
+os.environ["DSH_SCAN_SIG"] = os.path.join(tmp, "signatures.json")
     bad_dir = os.path.join(tmp, "bad"); good_dir = os.path.join(tmp, "good")
     os.makedirs(bad_dir); os.makedirs(good_dir)
     for name, body in BAD.items():
