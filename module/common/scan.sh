@@ -38,6 +38,10 @@ judge() {
       if [ "$_sev" -gt "$_top" ]; then _top="$_sev"; _why="$_desc"; _id="$_rid"; fi
     fi
   done < "$RULES"
+  # 文件级判据：分开看都正常，凑一起就是藏壳
+  if grep -Eq 'base64' "$_f" 2>/dev/null && grep -Eq 'eval' "$_f" 2>/dev/null; then
+    _top=4; _id="b64-eval"; _why="base64 解出来给 eval 跑"
+  fi
   echo "$_top|$_id|$_why"
 }
 

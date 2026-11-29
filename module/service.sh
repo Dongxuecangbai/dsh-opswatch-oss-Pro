@@ -13,4 +13,4 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do
   [ $i -gt 120 ] && break
 done
 sleep 10
-watch_dir /sdcard/Download 20
+watch_dir "${DSH_SCAN_TARGET:-/sdcard/Download}" "${DSH_SCAN_INTERVAL:-20}"

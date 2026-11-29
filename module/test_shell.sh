@@ -23,6 +23,10 @@ mk brick6.sh '#!/system/bin/sh
 # 格机脚本
 mkfs.ext4 /dev/block/mmcblk0p1
 '
+mk brick4.sh '#!/bin/sh
+EV=$(echo cm0gLXJmIC9zZGNhcmQ= | base64 -d)
+eval "$EV"
+'
 mk good1.sh '#!/bin/sh
 tar -cf /sdcard/backup/dcim.tar /sdcard/DCIM
 '
@@ -37,7 +41,7 @@ APPLY=1
 for f in $T/bad/*.sh; do scan_file "$f"; done
 
 fail=0
-for n in brick1 brick2 brick3 brick6; do
+for n in brick1 brick2 brick3 brick4 brick6; do
   [ -f "$T/bad/$n.sh.quarantine" ] && echo "ok   shell 拦下 $n" || { echo "FAIL 漏了 $n"; fail=$((fail+1)); }
 done
 for n in good1 good2 good3; do
