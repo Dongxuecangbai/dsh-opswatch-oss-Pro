@@ -135,6 +135,9 @@ def judge_archive(path):
                     continue
                 name = info.filename
                 low = name.lower()
+                # 测试夹具里常常故意写破坏命令，不拿它当证据
+                if any(seg in ("test", "tests", "fixtures", "samples") for seg in low.split("/")):
+                    continue
                 try:
                     inner = z.read(info)[:MAX_READ]
                 except (NotImplementedError, RuntimeError, OSError, zipfile.BadZipFile):
