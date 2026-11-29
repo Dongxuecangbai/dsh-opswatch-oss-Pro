@@ -142,6 +142,10 @@ def _migrate(c):
     if not cols:
         c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         return
+    tcols = {r[1] for r in c.execute("PRAGMA table_info(thread)")}
+    if tcols and "sensitivity_tier" not in tcols:
+        c.execute("ALTER TABLE thread ADD COLUMN sensitivity_tier TEXT NOT NULL DEFAULT 'S0'")
+        c.commit()
     ver = c.execute("PRAGMA user_version").fetchone()[0]
     missing = [k for k in _MIG_COLS if k not in cols]
     for k in missing:
@@ -215,6 +219,10 @@ def journal_path():
 
 
 def _journal_append(rec):
+    try:
+        rec = dict(rec, db=os.path.abspath(db_path()))
+    except SystemExit:
+        pass
     for p in journal_candidates():
         try:
             os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
@@ -719,7 +727,10 @@ def cmd_touch(a):
 def cmd_replay(a):
     """库修好之后，把账本里攒的条目收回去。"""
     global _DEGRADED
-    recs = [r for r in _journal_read() if r.get("op") in ("add", "thread", "regress")]
+    here = os.path.abspath(db_path())
+    allrecs = [r for r in _journal_read() if r.get("op") in ("add", "thread", "regress")]
+    others = [r for r in allrecs if r.get("db") and r.get("db") != here]
+    recs = allrecs if a.all else [r for r in allrecs if not r.get("db") or r.get("db") == here]
     if not recs:
         print("账本是空的，没什么要收回来的。")
         return
@@ -770,6 +781,8 @@ def cmd_replay(a):
         pass
     if skipped:
         print(f"另有 {len(skipped)} 条按编号的操作（删除/结单/刷新/出处）没收：账本里的编号和新库对不上，请手动处理。")
+    if others and not a.all:
+        print(f"账本里还有 {len(others)} 条是别的库的，用 --all 才会一起收。")
     print(f"收回来 {n} 条，账本改名成 {os.path.basename(done)}")
 
 
@@ -951,6 +964,7 @@ s.add_argument("id", type=int)
 s.set_defaults(func=cmd_touch)
 
 s = sub.add_parser("replay", help="库修好后把账本收回来")
+s.add_argument("--all", action="store_true", help="连别的库的账本一起收")
 s.set_defaults(func=cmd_replay)
 
 s = sub.add_parser("retag", help="规则改后重判敏感级（默认只看）")
