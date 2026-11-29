@@ -1,6 +1,6 @@
 {
   "name": "local-opswatch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -15,59 +15,20 @@
   "dshGo": {
     "v": 1,
     "title": {
-      "zh": "干活库",
-      "en": "Workbench"
+      "zh": "脑子",
+      "en": "Brain"
     },
     "icon": "wrench",
     "wants": [
       "draft"
     ],
     "contributes": {
-      "composer.tools": [
-        {
-          "id": "check",
-          "label": {
-            "zh": "查卡点",
-            "en": "Check"
-          },
-          "icon": "search",
-          "effect": {
-            "type": "insert",
-            "text": "开工前先查卡点：python3 ~/.opswatch/ops.py before "
-          }
-        },
-        {
-          "id": "compact",
-          "label": {
-            "zh": "压缩",
-            "en": "Compact"
-          },
-          "icon": "archive",
-          "effect": {
-            "type": "command",
-            "name": "compact"
-          }
-        }
-      ],
       "panels": [
         {
-          "id": "gates",
+          "id": "brain",
           "title": {
-            "zh": "卡点与故障",
-            "en": "Gates"
-          },
-          "icon": "bug",
-          "placement": [
-            "session.tab",
-            "features",
-            "chat.panel"
-          ]
-        },
-        {
-          "id": "memory",
-          "title": {
-            "zh": "长期记忆",
-            "en": "Memory"
+            "zh": "脑子",
+            "en": "Brain"
           },
           "icon": "save",
           "placement": [
@@ -75,52 +36,6 @@
             "features",
             "chat.panel"
           ]
-        },
-        {
-          "id": "halluc",
-          "title": {
-            "zh": "幻觉自查",
-            "en": "Hallucinations"
-          },
-          "icon": "bug",
-          "placement": [
-            "session.tab",
-            "features"
-          ]
-        },
-        {
-          "id": "scan",
-          "title": {
-            "zh": "脚本体检",
-            "en": "Scan"
-          },
-          "icon": "search",
-          "placement": [
-            "session.tab",
-            "features"
-          ]
-        }
-      ],
-      "message.actions": [
-        {
-          "id": "log",
-          "label": {
-            "zh": "记进卡点",
-            "en": "Log"
-          },
-          "icon": "save"
-        },
-        {
-          "id": "audit",
-          "label": {
-            "zh": "质疑审核",
-            "en": "Audit"
-          },
-          "icon": "check",
-          "effect": {
-            "type": "insert",
-            "text": "用户对某些记忆有疑问。请启动一个干净上下文的子agent做审计：把记忆库相关条目原样交给它（不带我们的对话历史），让它逐条给出 keep / drop / needs-evidence / stale 判定和一句话理由；拿到结果后先给我看，我点头才改库。"
-          }
         }
       ]
     }

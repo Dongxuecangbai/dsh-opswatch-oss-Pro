@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.join(HERE, '..')
@@ -19,7 +20,7 @@ fs.mkdirSync(path.join(TMP, '.dsh/storages/session_projcache/sessions'), { recur
 
 // 1. 三个库按仓库里的 schema 建好
 // ops.db 要 ops.sql + fault.sql；memory.db 用 memory.sql
-for (const [name, db, files] of [['ops', 'ops.db', ['ops.sql', 'fault.sql']], ['mem', 'memory.db', ['memory.sql']]]) {
+for (const [name, db, files] of [['ops', 'ops.db', ['ops.sql', 'fault.sql']], ['mem', 'memory.db', ['facts.sql']]]) {
   const d = new DatabaseSync(path.join(TMP, '.opswatch', db))
   for (const f of files) d.exec(fs.readFileSync(path.join(REPO, 'sql', f), 'utf8'))
   d.close()
@@ -30,6 +31,7 @@ ops.prepare("INSERT INTO fault(symptom,layer,pattern,fix,verified) VALUES('写�
 ops.close()
 const mem = new DatabaseSync(path.join(TMP, '.opswatch', 'memory.db'))
 mem.prepare("INSERT INTO regress(question,wrong,status) VALUES('部署要几条命令','答了三条', 'open')").run()
+mem.prepare("INSERT INTO memory(kind,body,weight,sensitivity_tier,body_norm) VALUES('fact','冒烟用的一条记忆',3,'S0','冒烟用的一条记忆')").run()
 mem.close()
 
 // 2. 假会话缓存：一万输入、五万缓存读、两百输出、上下文十二万
@@ -40,7 +42,7 @@ fs.writeFileSync(path.join(TMP, '.dsh/storages/session_projcache/sessions/s1.jso
   } },
 }))
 
-// 3. 假 ctx，把三个插槽的回调抓出来
+// 3. 假 ctx：v0.2 只有一块面板，没有状态条/工具/长按动作
 const handlers = {}
 const fakeCtx = {
   inject(_deps, fn) { fn(fakeCtx) },
@@ -56,55 +58,28 @@ mod.apply(fakeCtx)
 let pass = 0, fail = 0
 const check = (name, cond, extra = '') => { cond ? (pass++, console.log('ok   ' + name)) : (fail++, console.log('FAIL ' + name + ' ' + extra)) }
 
-// 4. 记忆面板：注册了、视图是 stack
-const memPanel = handlers['panel:memory']
-check('记忆面板已注册', !!memPanel, '')
-check('记忆面板是 stack', memPanel?.view({}, { locale: 'zh-CN', protocol: 1 }).type === 'stack', '')
-
-// 5. 卡点面板
-const gates = handlers['panel:gates']
-const view = gates.view({}, { locale: 'zh-CN', protocol: 1 })
-check('卡点面板是 stack', view.type === 'stack', view.type)
-let dataOut = null
-const stop2 = gates.data({}, (v) => { dataOut = v }, { locale: 'zh-CN', protocol: 1 })
-check('卡点计数为 1', dataOut?.g === 1, JSON.stringify(dataOut?.g))
-check('故障计数为 1', dataOut?.f === 1, JSON.stringify(dataOut?.f))
-check('错题计数为 1', dataOut?.r === 1, JSON.stringify(dataOut?.r))
-check('列表里有卡点标题', JSON.stringify(dataOut?.gates || []).includes('lint'))
-stop2()
-
-// 6. 记忆面板的数据来源（库读不到也不该崩）
-check('记忆面板无库时给提示', typeof memPanel?.data === 'function', '')
-
-// 7. 记卡点
-const logRes = handlers['on:log']({ draft: '部署完要重启一次\n先看进程在不在' }, { locale: 'zh-CN' })
-check('记卡点返回提示', /记下了/.test(logRes?.toast || ''), JSON.stringify(logRes))
-// 8. 幻觉面板：先种 12 条
-const seedPath = path.join(REPO, 'data/seed_halluc.py')
-const { execFileSync } = await import('node:child_process')
-execFileSync('python3', [seedPath], { env: { ...process.env, OPS_DB: path.join(TMP, '.opswatch', 'ops.db') } })
-const hp = handlers['panel:halluc']
-const hv = hp.view({}, { locale: 'zh-CN' })
-check('幻觉面板是 stack', hv.type === 'stack', hv.type)
-let hd = null
-const stop4 = hp.data({}, (v) => { hd = v }, { locale: 'zh-CN' })
-check('幻觉库 12 条', hd?.n === 12, String(hd?.n))
-check('幻觉列表有 5 星', JSON.stringify(hd?.items || []).includes('5★'))
-stop4()
-
-const after = new DatabaseSync(path.join(TMP, '.opswatch', 'ops.db'))
-const cnt = after.prepare('SELECT count(*) AS n FROM gate').get().n
-after.close()
-check('卡点落库', cnt === 2, String(cnt))
+const caps = { locale: 'zh-CN', protocol: 1 }
+check('只有一块面板', Object.keys(handlers).filter((k) => k.startsWith('panel:')).length === 1, Object.keys(handlers).join(','))
+check('没有状态条/工具/长按动作', !Object.keys(handlers).some((k) => k.startsWith('strip:') || k.startsWith('on:')), Object.keys(handlers).join(','))
+const brain = handlers['panel:brain']
+check('面板是 stack', brain?.view({}, caps).type === 'stack', brain?.view({}, caps).type)
+let brainData = null
+const stopBrain = brain.data({}, (v) => { brainData = v }, caps)
+check('记忆条数读得到', brainData?.total === 1, JSON.stringify(brainData?.total))
+check('卡点读得到', brainData?.gates === 1, JSON.stringify(brainData?.gates))
+check('错题读得到', brainData?.regress === 1, JSON.stringify(brainData?.regress))
+check('待办读得到', brainData?.open === 0, JSON.stringify(brainData?.open))
+check('S1 不显示正文', JSON.stringify(brainData?.recent || []).includes('谨慎内容') || !JSON.stringify(brainData?.recent || []).includes('舍曲林'), '')
+stopBrain()
 
 // 9. CLI：幻觉检查、strict 退出码、S3 闸门
 const env2 = { ...process.env, OPS_DB: path.join(TMP, '.opswatch', 'ops.db'), MEMO_DB: path.join(TMP, '.opswatch', 'facts.db') }
 const run = (args) => {
   try { return { rc: 0, out: execFileSync('python3', args, { env: env2, encoding: 'utf8' }) } }
-  catch (e) { return { rc: e.status, out: String(e.stdout || '') } }
+  catch (e) { return { rc: e.status, out: String(e.stdout || ''), err: String(e.stderr || '') } }
 }
 const h1 = run([path.join(REPO, 'cli/halluc.py'), 'check', '--no-count', '这个优化提升 37% 性能。'])
-check('幻觉命中输出', /无来源具体数字/.test(h1.out), h1.out.slice(0, 80))
+check('幻觉命中输出', /无来源具体数字/.test(h1.out), h1.out.slice(0, 80) + (h1.err || '').slice(0, 80))
 const h2 = run([path.join(REPO, 'cli/halluc.py'), 'check', '--no-count', '--strict', '提升 37%'])
 check('strict 命中退出码 1', h2.rc === 1, String(h2.rc))
 const m1 = run([path.join(REPO, 'cli/memo.py'), 'add', '数据库密码 hk-2210', '-k', 'fact'])

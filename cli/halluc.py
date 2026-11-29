@@ -57,7 +57,8 @@ RULES = [
 ]
 
 
-KNOWN_TABLES = {"hallucination", "meta"}
+# ops.db 里和闸门/故障共用一张库，所以这些表都算自家人
+KNOWN_TABLES = {"hallucination", "meta", "gate", "fault", "tool", "playbook", "step", "reuse"}
 
 
 def _claim_or_refuse(path):
