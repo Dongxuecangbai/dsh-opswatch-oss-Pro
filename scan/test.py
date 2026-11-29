@@ -18,6 +18,7 @@ BAD = {
     "brick9.sh": "#!/system/bin/sh\nmount -o rw,remount /system\nrm -rf /system/app\n",
     "kernel_fake.sh": "BINELF",
     "张豪全防.sh": "#!/bin/sh\necho hi\n",
+    "brick12.sh": "/* open partition */\nint main(void){ int fd = open('/dev/block/by-name/init_boot_b', O_WRONLY); return 0; }\n",
     "brick11.sh": "#!/system/bin/sh\ndd if=/dev/zero of=/dev/block/by-name/abl\n",
     "brick10.sh": "#!/bin/sh\nEV=$(echo 'cm0gLXJmIC9zZGNhcmQ=' | base64 -d)\neval \"$EV\"\n",
 }
@@ -30,6 +31,7 @@ GOOD = {
     "download_only.sh": "#!/bin/sh\ncurl -O https://example.com/tool.bin\nchmod +x tool.bin\n",
     "termux_setup.sh": "#!/bin/bash\npkg update -y && pkg install -y python git\npip install requests\n",
     "notes.py": "#!/usr/bin/env python3\nprint('hello')\n",
+    "backup_boot.sh": "#!/system/bin/sh\ndd if=/dev/block/by-name/boot of=/sdcard/boot.img\n",
     "rm_tmp.sh": "#!/bin/sh\nrm -rf /sdcard/tmp/cache\n",
 }
 

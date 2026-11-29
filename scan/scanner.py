@@ -241,6 +241,17 @@ def judge(path):
                          "text": s, "advice": "家族特征，按高危处理"})
             family = True
             break
+    # 直接 open 分区写：不走 dd，光看 of= 会漏（这次的零填充分区样本就是这种）
+    if re.search(r"/dev/block/by-name/", text) and re.search(r"O_WRONLY|O_RDWR", text):
+        hits.append({"id": "partition-open-w", "severity": 4, "line": 0,
+                     "why": "直接打开分区以写权限", "text": "open + /dev/block/by-name",
+                     "advice": "没有 dd 的命令行，但一样能整盘清零"})
+        family = True
+    if re.search(r">\s*/dev/block/(by-name/)?\w+", text):
+        hits.append({"id": "partition-redirect", "severity": 4, "line": 0,
+                     "why": "把数据直接重定向进分区", "text": "> /dev/block/...",
+                     "advice": "一行重定向就能覆盖引导分区"})
+        family = True
     top = max([h["severity"] for h in hits], default=0)
     verdict = "danger" if top >= 4 else "warn" if top == 3 else "note" if top == 2 else "clean"
     return {"verdict": verdict, "top": top, "hits": hits, "family": family}

@@ -46,6 +46,10 @@ judge() {
     *张豪*|*全防*)
       _top=4; _id="brick-filename"; _why="文件名带格机圈的名字" ;;
   esac
+  # 直接 open 分区写：不走 dd 也能整盘清零
+  if grep -q '/dev/block/by-name/' "$_f" 2>/dev/null && grep -Eq 'O_WRONLY|O_RDWR' "$_f" 2>/dev/null; then
+    _top=4; _id="partition-open-w"; _why="直接打开分区以写权限"
+  fi
   # 指纹：见过的样本记进 common/hashes.txt，一行「sha256 名字」
   if [ -f "$MODDIR/common/hashes.txt" ] && command -v sha256sum >/dev/null 2>&1; then
     _h=$(sha256sum "$_f" 2>/dev/null | awk '{print $1}')
@@ -59,7 +63,7 @@ judge() {
 
 is_family() {
   case "$1" in
-    binary-script|brick-filename|b64-eval|sig-hash) return 0 ;;
+    binary-script|brick-filename|b64-eval|sig-hash|partition-open-w) return 0 ;;
   esac
   return 1
 }
