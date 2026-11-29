@@ -1,5 +1,7 @@
 // 干活库插件：卡点/故障/错题 + 长期记忆。
 // 数据：~/.opswatch/ops.db、~/.opswatch/memory.db。各库独立 try/catch，互不拖垮。
+import fs from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -11,6 +13,9 @@ const OPS_DB = process.env.OPSWATCH_DB || path.join(HOME, '.opswatch/ops.db')
 const MEM_DB = process.env.OPSWATCH_MEM || path.join(HOME, '.opswatch/memory.db')
 const OPS = process.env.OPSWATCH_CLI || path.join(HOME, '.opswatch/ops.py')
 const MEMO = process.env.OPSWATCH_MEMO || path.join(HOME, '.opswatch/memo.py')
+const SCAN = process.env.OPSWATCH_SCAN || path.join(HOME, '.opswatch/scanner.py')
+const SCAN_DL = process.env.OPSWATCH_SCAN_DIR || '/sdcard/Download'
+const SCAN_LOG = path.join(HOME, '.opswatch/scan.jsonl')
 
 // 有效权重 < 1 算「快淡没了」：weight × 0.5^(龄期/半衰期) < 1
 const FADING_SQL = `SELECT COUNT(*) c FROM memory
@@ -110,6 +115,61 @@ export function apply(ctx) {
             return { toast: '错题 ' + id + ' 标成修好了', refresh: true }
           } catch (e) { return { toast: '改不动，库打不开' } }
         },
+      },
+    })
+
+    // 脚本体检：扫下载目录里的 sh，发现格机脚本就隔离；不调模型，不花 token
+    ctx.dshGo.panel('scan', {
+      view: () => ({
+        v: 2,
+        type: 'stack',
+        title: '脚本体检',
+        children: [
+          { type: 'keyValue', items: [['高危', { $: 'data.d' }], ['可疑', { $: 'data.w' }], ['已隔离', { $: 'data.q' }]] },
+          { type: 'text', text: { $: 'data.hint' }, tone: 'muted' },
+          { type: 'list', items: { $: 'data.items' } },
+          { type: 'actions', items: [{ label: '扫一遍下载', action: 'run' }, { label: '刷新', action: 'refresh' }] },
+        ],
+      }),
+      data: (scope, emit, caps) => {
+        const zh = !String(caps.locale).startsWith('en')
+        const pull = () => {
+          const out = { d: 0, w: 0, q: 0, hint: zh ? '只看 .sh 和带 shebang 的文件；高危改名隔离，可疑只提醒。' : 'Scripts only.', items: [] }
+          let rows = []
+          try {
+            if (fs.existsSync(SCAN_LOG)) {
+              rows = fs.readFileSync(SCAN_LOG, 'utf8').split('\n').filter(Boolean).map((l) => {
+                try { return JSON.parse(l) } catch (e) { return null }
+              }).filter(Boolean).slice(-60)
+            }
+          } catch (e) { rows = [] }
+          out.d = rows.filter((r) => r.verdict === 'danger').length
+          out.w = rows.filter((r) => r.verdict === 'warn').length
+          out.q = rows.filter((r) => r.action && r.action.blocked).length
+          out.items = rows.slice(-8).reverse().map((r) => {
+            const t = r.verdict === 'danger' ? '高危' : r.verdict === 'warn' ? '可疑' : '提示'
+            const tail = r.action && r.action.blocked ? '（已隔离）' : ''
+            return { title: t + tail + ' ' + String(r.path).split('/').pop(), subtitle: String(r.path), tone: r.verdict === 'danger' ? 'bad' : r.verdict === 'warn' ? 'warn' : undefined }
+          })
+          emit(out)
+        }
+        pull()
+        const timer = setInterval(pull, 60_000)
+        return () => clearInterval(timer)
+      },
+      actions: {
+        run: () => {
+          try {
+            const out = execFileSync('python3', [SCAN, 'scan', SCAN_DL, '--apply', '--json'], { encoding: 'utf8', timeout: 30_000 })
+            const rows = JSON.parse(out || '[]')
+            const bad = rows.filter((r) => r.verdict === 'danger').length
+            const warn = rows.filter((r) => r.verdict === 'warn').length
+            return { toast: '扫了 ' + rows.length + ' 个：高危 ' + bad + '、可疑 ' + warn, refresh: true }
+          } catch (e) {
+            return { toast: '扫描器没跑起来（' + String(e.message).slice(0, 30) + '）' }
+          }
+        },
+        refresh: () => ({ refresh: true }),
       },
     })
 

@@ -87,6 +87,18 @@
             "session.tab",
             "features"
           ]
+        },
+        {
+          "id": "scan",
+          "title": {
+            "zh": "脚本体检",
+            "en": "Scan"
+          },
+          "icon": "search",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
         }
       ],
       "message.actions": [

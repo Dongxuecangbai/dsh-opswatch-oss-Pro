@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""dsh-scan：手机上的脚本体检器。零依赖、零联网、零 token。
+
+用法:
+  scanner.py scan <路径> [--apply] [--json] [--since 时间戳]
+  scanner.py list                   看最近记录
+  scanner.py restore <编号>          把隔离的改回去
+  scanner.py watch <目录>            （仅模块用）常驻轮询
+
+判据是启发式：命中只说明「这脚本像会干坏事」，不是判决。
+"""
+import argparse, hashlib, json, os, re, shutil, stat, sys, time
+from datetime import datetime
+
+HOME = os.environ.get("DSH_SCAN_HOME") or os.path.expanduser("~/.opswatch")
+LOG = os.path.join(HOME, "scan.jsonl")
+QDIR = os.path.join(HOME, "quarantine")
+
+# (编号, 级别, 正则, 说明, 建议)
+# 级别：4 高危→拦 3 可疑→提醒 2 提示→只记
+RULES = [
+    ("wipe-root", 4, r"rm\s+-[a-z]*r[a-z]*f?\s*/(\s|$|\*|;|&|\||'|\")",
+     "要删根目录", "格机脚本常见第一步，删掉就回不来了"),
+    ("wipe-sdcard", 4, r"""rm\s+-[a-z]*r[a-z]*\s+/(sdcard|storage|data|system)(\s|$|\*|/\*|;|['"]|/\s*$)""",
+     "要删存储/系统分区", "照片和微信记录都在 /sdcard，删了没备份就没救"),
+    ("wipe-system-dir", 4, r"rm\s+-[a-z]*r[a-z]*\s+/(system|vendor|product|data/data)(/|\s|$)",
+     "要删系统目录", "删掉 /system 下任何东西都可能开不了机"),
+    ("dd-partition", 4, r"dd\s+[^\n]*of=/dev/(block|mmcblk|disk)",
+     "直接写分区表", "写坏分区表就是砖，除了线刷无解"),
+    ("mkfs", 4, r"\b(mkfs(\.\w+)?|mke2fs|make_ext4fs|format)\s+[^\n]*/dev/",
+     "要格式化分区", "格式化会把系统区和数据区一起清空"),
+    ("sysrq", 4, r"open\s*/proc/sysrq-trigger|echo\s+[a-zA-Z]\s*>\s*/proc/sysrq-trigger",
+     "要触发内核强杀", "等于断电加拔电池，文件系统可能直接坏"),
+    ("forkbomb", 4, r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",
+     "fork 炸弹", "几秒钟把进程表打满，手机会卡死重启"),
+    ("pipe-shell", 4, r"(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z)?sh\b",
+     "下载就执行", "脚本内容在运行时才看得到，等于闭眼签字"),
+    ("b64-shell", 4, r"base64\s+(-d|--decode)[^\n]*\|\s*(ba|z)?sh|eval\s+\"?\$\(.*base64",
+     "base64 解出来直接跑", "内容和明文命令对不上，是典型藏法"),
+    ("reboot-loops", 3, r"\breboot\s+(recovery|bootloader)|\bfastboot\s+(erase|format|flash)",
+     "要进恢复/线刷模式或擦除", "正常刷机也会这样，先确认是你自己要刷"),
+    ("pm-wipe", 3, r"\bpm\s+(clear|uninstall)[^\n]*--user\s+0|\bpm\s+clear\s+[a-zA-Z]",
+     "要清空应用数据", "聊天记录、登录态一起没"),
+    ("system-rw", 3, r"mount\s+-o\s+rw,?remount\s+/?(system|vendor)?|\brm\s+-rf\s+/system",
+     "要重挂系统分区成可写", "改坏系统文件会开不了机"),
+    ("mass-chmod", 3, r"chmod\s+-R\s+777\s+/(system|data|sdcard)",
+     "把系统目录权限全放开", "等于把家门锁拆了"),
+    ("magisk-kill", 3, r"magisk\s+--remove-modules|rm\s+-rf\s+/data/adb/modules",
+     "要删掉自己的模块目录", "可能是在掩盖痕迹，也可能只是重装"),
+    ("su-destroy", 3, r"su\s+-c\s+[^\n]*(rm\s+-rf|dd\s+|mkfs)",
+     "用 root 干破坏性操作", "和上面的破坏命令组合起来用"),
+    ("chinese-brick", 3, r"(格机|变砖|砖头|清空分区|擦除分区|全盘格式化)",
+     "脚本里自己提到格机/变砖", "写这话的人知道自己在干什么"),
+    ("long-b64", 3, r"[A-Za-z0-9+/]{300,}={0,2}",
+     "一大段 base64 块", "可能是正常打包，也可能是藏起来的载荷"),
+    ("fastboot-flash", 2, r"\bfastboot\s+flash\b",
+     "会往分区写镜像", "刷机工具的正常动作，确认是你要刷的包"),
+    ("settings-put", 2, r"\bsettings\s+put\s+(global|system|secure)\b",
+     "要改系统设置", "常见于自动化脚本，也可能被拿来藏后门"),
+]
+
+SCRIPT_EXT = {".sh", ".bash", ".zsh", ".py", ".bin", ".command"}
+MAX_READ = 256 * 1024
+
+
+def now():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def ensure():
+    os.makedirs(HOME, exist_ok=True)
+    os.makedirs(QDIR, exist_ok=True)
+
+
+def is_script(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in SCRIPT_EXT:
+        return True
+    try:
+        with open(path, "rb") as f:
+            head = f.read(2)
+        return head == b"#!"
+    except OSError:
+        return False
+
+
+def read_text(path):
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_READ)
+    except OSError:
+        return None
+    for enc in ("utf-8", "gb18030", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def judge(path):
+    text = read_text(path)
+    if text is None:
+        return {"verdict": "skip", "hits": [], "reason": "读不了"}
+    lines = text.splitlines()
+    hits = []
+    for rid, sev, rx, why, advice in RULES:
+        rx = re.compile(rx, re.I | re.M)
+        for i, line in enumerate(lines, 1):
+            m = rx.search(line)
+            if m:
+                hits.append({"id": rid, "severity": sev, "why": why, "advice": advice,
+                             "line": i, "text": line.strip()[:120]})
+                break
+    # 文件级判据：分开看都正常，凑一起就是藏壳
+    if re.search(r"\bbase64\b", text, re.I) and re.search(r"\beval\b", text, re.I):
+        hits.append({"id": "b64-eval", "severity": 4, "line": 0,
+                     "why": "base64 解出来给 eval 跑", "text": "base64 + eval",
+                     "advice": "内容在运行时才拼出来，和明文对不上，是典型藏法"})
+    if re.search(r"\beval\b", text) and re.search(r"\b(curl|wget)\b", text, re.I):
+        hits.append({"id": "eval-fetch", "severity": 4, "line": 0,
+                     "why": "下载内容交给 eval", "text": "eval + curl/wget",
+                     "advice": "等于闭眼执行远端内容"})
+    top = max([h["severity"] for h in hits], default=0)
+    verdict = "danger" if top >= 4 else "warn" if top == 3 else "note" if top == 2 else "clean"
+    return {"verdict": verdict, "top": top, "hits": hits}
+
+
+def log(rec):
+    ensure()
+    rec["at"] = now()
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def quarantine(path, hits):
+    """改名 + 去执行权限 + 留一份副本。原来的路径记在日志里，能一键改回。"""
+    ensure()
+    base = os.path.basename(path)
+    copy = os.path.join(QDIR, datetime.now().strftime("%Y%m%d-%H%M%S-") + base)
+    try:
+        shutil.copy2(path, copy)
+    except OSError:
+        copy = None
+    blocked = path + ".quarantine"
+    try:
+        os.replace(path, blocked)
+    except OSError:
+        return None, None, "改名失败（权限或路径不可写）"
+    mode = 0
+    try:
+        mode = stat.S_IMODE(os.stat(blocked).st_mode)
+        os.chmod(blocked, mode & ~0o111)
+    except OSError:
+        pass
+    return blocked, copy, "ok"
+
+
+def cmd_scan(a):
+    target = a.path
+    if not os.path.exists(target):
+        sys.exit(f"路径不存在：{target}")
+    files = []
+    if os.path.isdir(target):
+        for root, _dirs, names in os.walk(target):
+            for n in names:
+                p = os.path.join(root, n)
+                if a.since and os.path.getmtime(p) < a.since:
+                    continue
+                if is_script(p):
+                    files.append(p)
+    else:
+        files = [target]
+    results = []
+    for p in sorted(files):
+        r = judge(p)
+        r["path"] = p
+        results.append(r)
+        if a.apply and r["verdict"] == "danger":
+            blocked, copy, err = quarantine(p, r["hits"])
+            r["action"] = {"blocked": blocked, "copy": copy, "error": err}
+        log({"path": p, "verdict": r["verdict"], "hits": [h["id"] for h in r["hits"]],
+             "action": r.get("action")})
+    if a.json:
+        print(json.dumps(results, ensure_ascii=False, indent=1))
+        return
+    bad = [r for r in results if r["verdict"] in ("danger", "warn")]
+    if not results:
+        print("没找到要看的脚本。")
+        return
+    if not bad:
+        print(f"看了 {len(results)} 个脚本，都干净。")
+        return
+    for r in bad:
+        tag = "高危" if r["verdict"] == "danger" else "可疑"
+        print(f"[{tag}] {r['path']}")
+        for h in r["hits"][:4]:
+            print(f"  第 {h['line']} 行 {h['why']}：{h['text']}")
+            print(f"    为什么拦：{h['advice']}")
+        act = r.get("action")
+        if act and act.get("blocked"):
+            print(f"  我做了什么：改名为 {os.path.basename(act['blocked'])}、去掉执行权限"
+                  + (f"、副本留在 {act['copy']}" if act.get("copy") else ""))
+            print(f"  怎么恢复：python3 scanner.py restore --path {r['path']}")
+        elif r["verdict"] == "danger" and not a.apply:
+            print("  我没动它（加 --apply 才隔离）。")
+
+
+def cmd_list(a):
+    if not os.path.exists(LOG):
+        print("还没有记录。")
+        return
+    rows = []
+    with open(LOG, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    for r in rows[-20:]:
+        act = r.get("action") or {}
+        mark = {"danger": "高危", "warn": "可疑", "note": "提示", "clean": "干净", "skip": "跳过"}.get(r.get("verdict"), "?")
+        extra = "（已隔离）" if act.get("blocked") else ""
+        print(f"{r.get('at')} [{mark}]{extra} {r.get('path')}")
+
+
+def cmd_restore(a):
+    if a.path:
+        src, dst = a.path + ".quarantine", a.path
+    else:
+        sys.exit("给 --path（原来那个路径）")
+    if not os.path.exists(src):
+        sys.exit(f"没找到隔离文件：{src}")
+    try:
+        os.replace(src, dst)
+        print(f"改回去了：{dst}")
+    except OSError as e:
+        sys.exit(f"改不回去：{e}")
+
+
+def cmd_watch(a):
+    """模块用：常驻轮询目录，新文件才判，高危就隔离并留记录。"""
+    seen = {}
+    interval = max(5, a.interval)
+    print(f"[dsh-scan] 盯 {a.path}，每 {interval}s 一次", flush=True)
+    while True:
+        try:
+            for root, _dirs, names in os.walk(a.path):
+                for n in names:
+                    p = os.path.join(root, n)
+                    try:
+                        st = os.stat(p)
+                    except OSError:
+                        continue
+                    key = (st.st_mtime, st.st_size)
+                    if seen.get(p) == key:
+                        continue
+                    seen[p] = key
+                    if not is_script(p):
+                        continue
+                    r = judge(p)
+                    if r["verdict"] == "clean":
+                        continue
+                    log({"path": p, "verdict": r["verdict"], "hits": [h["id"] for h in r["hits"]]})
+                    if r["verdict"] == "danger":
+                        blocked, copy, err = quarantine(p, r["hits"])
+                        log({"path": p, "verdict": "danger", "action": {"blocked": blocked, "copy": copy, "error": err},
+                             "hits": [h["id"] for h in r["hits"]]})
+                        print(f"[dsh-scan] 隔离 {p} -> {blocked}", flush=True)
+        except Exception as e:
+            print(f"[dsh-scan] 出错：{e}", flush=True)
+        time.sleep(interval)
+
+
+p = argparse.ArgumentParser(prog="scanner")
+sub = p.add_subparsers(dest="cmd", required=True)
+s = sub.add_parser("scan"); s.add_argument("path"); s.add_argument("--apply", action="store_true")
+s.add_argument("--json", action="store_true"); s.add_argument("--since", type=float, default=0)
+s.set_defaults(fn=cmd_scan)
+s = sub.add_parser("list"); s.set_defaults(fn=cmd_list)
+s = sub.add_parser("restore"); s.add_argument("--path", required=True); s.set_defaults(fn=cmd_restore)
+s = sub.add_parser("watch"); s.add_argument("path"); s.add_argument("--interval", type=int, default=20)
+s.set_defaults(fn=cmd_watch)
+
+if __name__ == "__main__":
+    a = p.parse_args()
+    a.fn(a)
