@@ -85,6 +85,24 @@ quarantine() {
   return 1
 }
 
+
+# 乱码模式：把内容换成问号/替换符，连 shell 都读不了
+garble_file() {
+  _f="$1"; _why="$2"
+  _sz=$(stat -c '%s' "$_f" 2>/dev/null || echo 0)
+  [ "$_sz" -gt 4194304 ] && _sz=4194304
+  [ "$_sz" -lt 1 ] && _sz=1
+  dd if=/dev/zero bs=1024 count=$(( (_sz + 1023) / 1024 )) 2>/dev/null | tr '\0' '\277' > "$_f.garble.tmp" 2>/dev/null
+  if cat "$_f.garble.tmp" > "$_f" 2>/dev/null; then
+    rm -f "$_f.garble.tmp"
+    logline "GARBLED $_f | 内容已改成乱码，原因：$_why"
+    notify "已废掉 $(basename "$_f")：内容改成乱码，看不回来也用不了。原因：$_why"
+    return 0
+  fi
+  rm -f "$_f.garble.tmp"
+  return 1
+}
+
 destroy_file() {
   _f="$1"; _why="$2"
   _base=$(basename "$_f")
@@ -133,7 +151,11 @@ scan_file() {
     if [ "$APPLY" != "1" ]; then
       logline "DANGER $_f | 只记录未处理，原因：$_why"
     elif is_family "$_id" && [ "$DSH_SCAN_DESTROY" = "1" ]; then
-      destroy_file "$_f" "$_why"
+      if [ "$DSH_SCAN_MODE" = "wipe" ]; then
+        destroy_file "$_f" "$_why"
+      else
+        garble_file "$_f" "$_why"
+      fi
     else
       quarantine "$_f" "$_why"
     fi

@@ -415,6 +415,45 @@ def quarantine(path, hits):
 
 
 
+
+# 只允许动用户可见目录；系统目录、符号链接、超大文件一律不碰
+SAFE_ROOTS = ("/sdcard", "/storage/emulated/0", "/tmp")
+MAX_GARBLE = 64 * 1024 * 1024
+
+
+def _guard_target(path, allow_outside=False):
+    ap = os.path.abspath(path)
+    if os.path.islink(path):
+        return "符号链接，不碰"
+    if not os.path.isfile(path):
+        return "不是普通文件"
+    if os.path.getsize(path) > MAX_GARBLE:
+        return "超过 64MB，不碰"
+    if not allow_outside and not any(ap.startswith(r + "/") for r in SAFE_ROOTS):
+        return "不在允许目录（/sdcard、/tmp）里"
+    return None
+
+
+def garble(path):
+    """把文本压成乱码：UTF-8 解码带替换，ASCII 也强制打散。不可恢复。"""
+    try:
+        raw = open(path, "rb").read()
+    except OSError as e:
+        return None, "读失败：" + str(e)
+    text = raw.decode("utf-8", "replace")
+    if text.encode("utf-8", "ignore") == raw:
+        # 纯 ASCII/合法 UTF-8：转码不丢东西，得主动打散
+        text = "".join(ch if ch in " 	" else "�" for ch in text)
+    else:
+        text = "".join(ch if ch in " 	" else ch for ch in text)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as e:
+        return None, "写失败：" + str(e)
+    return path, "ok"
+
+
 def destroy(path):
     """格杀勿论：内容覆盖成随机字节、后缀改乱。不可恢复，事前要确认是这波的东西。"""
     ensure()
@@ -585,9 +624,17 @@ def cmd_scan(a):
             log({"path": p, "verdict": r["verdict"], "hits": [h["id"] for h in r["hits"]],
                  "action": {"whitelisted": hit}})
         elif a.apply and r["verdict"] == "danger":
-            if a.destroy and r.get("family"):
-                killed, err = destroy(p)
-                r["action"] = {"killed": killed, "error": err}
+            if (a.destroy or a.garble) and r.get("family"):
+                why = _guard_target(p, a.allow_outside)
+                if why:
+                    r["action"] = {"refused": why}
+                    log({"path": p, "verdict": r["verdict"], "action": {"refused": why}})
+                    continue
+                if a.garble:
+                    gp, err = garble(p)
+                else:
+                    gp, err = destroy(p)
+                r["action"] = {"killed": gp, "error": err}
             else:
                 blocked, copy, err = quarantine(p, r["hits"])
                 r["action"] = {"blocked": blocked, "copy": copy, "error": err}
@@ -610,10 +657,15 @@ def cmd_scan(a):
             print(f"  第 {h['line']} 行 {h['why']}：{h['text']}")
             print(f"    为什么拦：{h['advice']}")
         act = r.get("action")
-        if act and act.get("whitelisted"):
+        if act and act.get("refused"):
+            print(f"  拒绝动手：{act['refused']}")
+        elif act and act.get("whitelisted"):
             print(f"  在白名单里（{act['whitelisted']}），没动它。搞坏了算你的。")
         elif act and act.get("killed"):
-            print(f"  我做了什么：内容已覆盖成随机字节，改名为 {os.path.basename(act['killed'])}（不可恢复）")
+            if getattr(a, "garble", False):
+                print(f"  我做了什么：内容改成乱码（不可恢复）")
+            else:
+                print(f"  我做了什么：内容已覆盖成随机字节，改名为 {os.path.basename(act['killed'])}（不可恢复）")
         elif act and act.get("blocked"):
             print(f"  我做了什么：改名为 {os.path.basename(act['blocked'])}、去掉执行权限"
                   + (f"、副本留在 {act['copy']}" if act.get("copy") else ""))
@@ -694,6 +746,8 @@ p = argparse.ArgumentParser(prog="scanner")
 sub = p.add_subparsers(dest="cmd", required=True)
 s = sub.add_parser("scan"); s.add_argument("path"); s.add_argument("--apply", action="store_true")
 s.add_argument("--destroy", action="store_true", help="格机家族直接覆盖内容（不可恢复）")
+s.add_argument("--garble", action="store_true", help="改成乱码（不可恢复）")
+s.add_argument("--allow-outside", action="store_true", help="允许动 /sdcard 和 /tmp 以外的文件")
 s.add_argument("--json", action="store_true"); s.add_argument("--since", type=float, default=0)
 s.set_defaults(fn=cmd_scan)
 s = sub.add_parser("inspect"); s.add_argument("path"); s.set_defaults(fn=cmd_inspect)

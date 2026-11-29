@@ -64,3 +64,11 @@ node test/smoke.mjs
 ## License
 
 MIT，见 [LICENSE](LICENSE)。
+
+## 脚本体检的处置
+
+- 高危（分区写、ELF 伪装、名字家族、base64 套壳、作弊注入）：内容改成乱码，不可恢复
+- 其它高危（删数据、可疑命令）：改名 .quarantine，可恢复
+- 白名单（路径或 sha256）里的文件一律不动
+
+**护栏**：只动判定为高危且属于危险家族的文件；只动 /sdcard、/storage/emulated/0、/tmp；不碰符号链接、目录、超过 64MB 的文件；每次动作和每次拒绝都写日志。

@@ -142,6 +142,22 @@ def main():
     print(("ok   " if okk else "FAIL ") + "inspect 能出指纹与包内容")
     fail += 0 if okk else 1
 
+
+    # 白名单 + 乱码
+    import shutil
+    wl_dir = os.path.join(tmp, "wl"); os.makedirs(wl_dir)
+    wf = os.path.join(wl_dir, "keep.sh")
+    open(wf, "w").write("#!/bin/sh" + chr(10) + "blkdiscard /dev/block/by-name/userdata" + chr(10))
+    open(os.path.join(tmp, "home", "scan-whitelist.txt"), "w").write(wf + chr(10))
+    run("scan", wl_dir, "--apply", "--destroy")
+    ok_wl = open(wf).read().startswith("#!/bin/sh")
+    print(("ok   " if ok_wl else "FAIL ") + "白名单文件不动")
+    fail += 0 if ok_wl else 1
+    os.remove(os.path.join(tmp, "home", "scan-whitelist.txt"))
+    run("scan", wl_dir, "--apply", "--garble")
+    garbled = chr(0xfffd) in open(wf, encoding="utf-8", errors="replace").read()
+    print(("ok   " if garbled else "FAIL ") + "乱码模式生效")
+    fail += 0 if garbled else 1
     print("FAILED=" + str(fail))
 
 main()
