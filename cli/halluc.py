@@ -14,7 +14,7 @@ import argparse, os, re, sqlite3, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = os.path.join(HERE, "..", "sql", "halluc.sql")
-DB = os.environ.get("OPS_DB", os.path.join(os.path.expanduser("~"), ".opswatch", "ops.db"))
+DB = os.path.abspath(os.environ.get("OPS_DB") or os.path.join(os.path.expanduser("~"), ".opswatch", "ops.db"))
 
 # 形态规则：name -> (触发正则, 说明)
 RULES = [
@@ -61,7 +61,7 @@ def open_db(create=True):
     if not create and not os.path.exists(DB):
         sys.exit(f"库不存在：{DB}（先跑：halluc.py seed）")
     if create:
-        os.makedirs(os.path.dirname(DB), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(DB)), exist_ok=True)
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     if create:
@@ -81,6 +81,18 @@ def cmd_list(a):
         print(f"     判法：{r['detect']}")
         print(f"     改法：{r['fix']}")
     print(f"-- {len(rows)} 条")
+
+
+def _ensure_seeded(c):
+    """空库先灌内置规则，免得 check 显示 ?★、也不报缺规则。"""
+    import contextlib, io
+    if c.execute("SELECT COUNT(*) FROM hallucination").fetchone()[0]:
+        return
+    sys.path.insert(0, os.path.join(HERE, "..", "data"))
+    import seed_halluc
+    seed_halluc.DB = DB
+    with contextlib.redirect_stdout(io.StringIO()):
+        seed_halluc.main()
 
 
 def cmd_check(a):
@@ -109,6 +121,10 @@ def cmd_check(a):
             # 自述的「我实测过」不算出处，只认外部可核对的东西
             if re.search(r"(据[^。]{0,6}(统计|公开|报道)|来源[:：]|日志|文件[:：]|官方|文档[:：]|检查过|核对)", ctx):
                 continue
+            # 技术语境里的数字（超时、字段数、行号）不是编排出来的统计值
+            if re.search(r"(timeout|retry|max_|min_|\.py|\.js|\.json|\.sh|接口|参数|字段|配置项"
+                         r"|函数|命令行|返回|端口|版本号|第\d|[A-Za-z_]+\()", ctx, re.I):
+                continue
         hits.append((name, m.group(0), advice))
     if not hits:
         print("没扫出已知形态。注意：扫不出不等于没问题，没证据的结论照样是幻觉。")
@@ -116,6 +132,7 @@ def cmd_check(a):
             raise SystemExit(0)
         return
     c = open_db(True)
+    _ensure_seeded(c)
     for name, snippet, advice in hits:
         row = c.execute("SELECT severity, fix FROM hallucination WHERE name = ?", (name,)).fetchone()
         sev = row["severity"] if row else "?"
@@ -140,10 +157,10 @@ def cmd_stats(a):
 
 
 def cmd_seed(a):
-    sys.path.insert(0, os.path.join(HERE, "..", "data"))
-    import seed_halluc
-    seed_halluc.DB = DB
-    seed_halluc.main()
+    c = open_db(True)
+    _ensure_seeded(c)
+    n = c.execute("SELECT COUNT(*) FROM hallucination").fetchone()[0]
+    print(f"已载入内置幻觉模式 → {DB}（库内 {n} 条）")
 
 
 def main():

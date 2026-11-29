@@ -6,7 +6,7 @@ import os, sqlite3
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = os.path.join(HERE, "..", "sql", "halluc.sql")
-DB = os.environ.get("OPS_DB", os.path.join(os.path.expanduser("~"), ".opswatch", "ops.db"))
+DB = os.path.abspath(os.environ.get("OPS_DB") or os.path.join(os.path.expanduser("~"), ".opswatch", "ops.db"))
 
 SEEDS = [
     ("无来源具体数字",
@@ -61,7 +61,7 @@ SEEDS = [
 
 
 def main():
-    os.makedirs(os.path.dirname(DB), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(DB)), exist_ok=True)
     c = sqlite3.connect(DB)
     with c:
         c.executescript(open(SCHEMA, encoding="utf-8").read())

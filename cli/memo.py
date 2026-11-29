@@ -11,53 +11,168 @@
   memo.py subjects
   memo.py stats
 """
-import argparse, os, re, sqlite3, sys, textwrap, unicodedata
-
-os.makedirs(os.path.join(os.path.expanduser('~'), '.opswatch'), exist_ok=True)
+import argparse, json, os, re, sqlite3, sys, textwrap, unicodedata
+from datetime import date
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-DB = os.environ.get("MEMO_DB", os.path.join(os.path.expanduser("~"), ".opswatch", "facts.db"))
-SCHEMA = os.environ.get("MEMO_SCHEMA", os.path.join(_HERE, "..", "sql", "facts.sql"))
+SCHEMA = os.environ.get("MEMO_SCHEMA") or os.path.join(_HERE, "..", "sql", "facts.sql")
+
+
+def db_path():
+    """库路径：MEMO_DB 优先；空字符串当没设。HOME 不可信就拒绝，别往 / 里写。"""
+    p = (os.environ.get("MEMO_DB") or "").strip()
+    if p:
+        return os.path.abspath(p)
+    home = os.path.expanduser("~") or os.environ.get("HOME") or ""
+    if home in ("", "/"):
+        sys.exit("拒绝：HOME 没设好，不确定该往哪写库。设 HOME 或 MEMO_DB 再跑。")
+    return os.path.join(home, ".opswatch", "facts.db")
+
+
+def _norm(s):
+    """去重用的比较键：全角归一，去掉所有空白，英文转小写。"""
+    s = unicodedata.normalize("NFKC", s or "").lower()
+    return re.sub(r"\s+", "", s)
+
+
+_MIG_COLS = {
+    "subject_id": "INTEGER",
+    "kind": "TEXT NOT NULL DEFAULT 'fact'",
+    "body": "TEXT NOT NULL DEFAULT ''",
+    "weight": "INTEGER NOT NULL DEFAULT 3",
+    "source": "TEXT",
+    "tags": "TEXT",
+    "body_norm": "TEXT",
+    "sensitivity_tier": "TEXT NOT NULL DEFAULT 'S0'",
+    "created_at": "TEXT",
+    "updated_at": "TEXT",
+}
 
 
 def _migrate(c):
+    """旧库兼容：缺列就补，旧数据补敏感级与去重键，重复行合并，最后才建唯一索引。"""
     cols = {r[1] for r in c.execute("PRAGMA table_info(memory)")}
-    if "sensitivity_tier" not in cols:
-        c.execute("ALTER TABLE memory ADD COLUMN sensitivity_tier TEXT NOT NULL DEFAULT 'S0'")
+    if not cols:
+        return
+    added = []
+    for k, v in _MIG_COLS.items():
+        if k not in cols:
+            c.execute(f"ALTER TABLE memory ADD COLUMN {k} {v}")
+            added.append(k)
+    c.commit()
+    rows = c.execute("SELECT id, body, kind, weight, tags, subject_id, sensitivity_tier, body_norm "
+                     "FROM memory").fetchall()
+    for r in rows:
+        n = _norm(r["body"])
+        tier = r["sensitivity_tier"] or "S0"
+        tier = detect_tier(r["body"], tier if tier in ("S1", "S2", "S3") else None)
+        if r["body_norm"] != n or r["sensitivity_tier"] != tier:
+            c.execute("UPDATE memory SET body_norm=?, sensitivity_tier=? WHERE id=?",
+                      (n, tier, r["id"]))
+    c.commit()
+    _ensure_uniq(c)
+
+
+def _ensure_uniq(c):
+    """合并历史重复（同主体同句留最早那条，权重取最大，标签并起来），再建唯一索引。"""
+    dup = c.execute(
+        """SELECT COALESCE(subject_id,0) s, body_norm, MIN(id) keep, COUNT(*) n,
+                  MAX(weight) w, GROUP_CONCAT(COALESCE(tags,''), ' ') tg
+           FROM memory WHERE kind <> 'event' AND body_norm IS NOT NULL
+           GROUP BY s, body_norm HAVING n > 1""").fetchall()
+    for d in dup:
+        tags = " ".join(sorted(set((d["tg"] or "").split())))
+        c.execute("UPDATE memory SET weight=?, tags=? WHERE id=?", (d["w"], tags or None, d["keep"]))
+        c.execute("DELETE FROM memory WHERE COALESCE(subject_id,0)=? AND body_norm=? AND kind <> 'event' AND id<>?",
+                  (d["s"], d["body_norm"], d["keep"]))
+    c.commit()
+    try:
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_uniq "
+                  "ON memory(COALESCE(subject_id, 0), body_norm) WHERE kind <> 'event'")
         c.commit()
+    except sqlite3.IntegrityError:
+        pass  # 还有重复时先不建，下次运行再试
 
 
 def conn():
-    c = sqlite3.connect(DB)
+    path = db_path()
+    parent = os.path.dirname(path)
+    # 归属检查：这文件里已经有别的表却没有 memory 表 → 不是我们的库，不动
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        probe = sqlite3.connect(path)
+        try:
+            tables = {r[0] for r in probe.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            probe.close()
+        if tables - {"sqlite_sequence"} and "memory" not in tables:
+            sys.exit(f"拒绝：{path} 里不是记忆库（没有 memory 表），不动它。换 MEMO_DB。")
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError as e:
+        sys.exit(f"拒绝：建不了目录 {parent}（{e}）。检查 MEMO_DB 路径。")
+    c = sqlite3.connect(path)
     c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
+    _migrate(c)
     with open(SCHEMA, "r", encoding="utf-8") as f:
         c.executescript(f.read())
-    _migrate(c)
+    _ensure_uniq(c)
     return c
 
 
 # 敏感级：S3 拦截、S2 需显式授权、S1 标记后抽象化
-RE_S3 = re.compile(r"(密码|口令|密钥|私钥|token|api[_ -]?key|验证码|银行卡|信用卡|cvv"
-                     r"|暗号|\bpin\b|卡(号)?后(四|4|三|3)位|安全码|动态码"
-                     r"|身份证(号)?\s*[:：]?\s*\d{6,}|\b\d{17}[\dXx]\b"
-                     r"|护照号\s*[:：]?\s*[A-Za-z0-9]{5,})")
-RE_S2 = re.compile(r"(家庭住址|精确地址|住址|定位坐标|住在[^。]{0,10}(小区|路|街|号|公寓)|工资|年薪|月薪|病历号|账户余额)")
-RE_S1 = re.compile(r"(舍曲林|抗抑郁|抑郁症|焦虑症|手术|体检|过敏|慢性病|在吃.{0,4}药|吃药)")
+RE_S3 = re.compile(
+    r"(密码|口令|密钥|私钥|secret|token|api[_ -]?key|验证码|otp|一次性(密码|验证码)"
+    r"|银行卡|信用卡|cvv|暗号|\bpin\b|卡(号)?后(四|4|三|3)位|安全码|动态码"
+    r"|人脸识别|指纹(?!浏览器)|虹膜|声纹|生物识别"
+    r"|身份证(号)?\s*[:：]?\s*\d{6,}|\b\d{17}[\dXx]\b"
+    r"|护照号\s*[:：]?\s*[A-Za-z0-9]{5,}"
+    r"|(password|passwd|pwd)\s*[:：=]"
+    r"|\b(sk|pk|rk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{6,})", re.I)
+RE_S2 = re.compile(
+    r"(家庭住址|精确地址|住址|病历号|账户余额"
+    r"|(经纬度|GPS坐标|定位坐标|坐标\s*[:：]?\s*\d+[.,]\d+)"
+    r"|我?住(在|址)?[^。]{0,15}(小区|号楼|\d+栋|单元|公寓|社区|区\d+号)"
+    r"|(地址|location)\s*[:：]"
+    r"|(挣|赚|收入|工资|年薪|月薪|存款)[^\d]{0,4}\d)", re.I)
+RE_S1 = re.compile(
+    r"(舍曲林|抗抑郁|抑郁症|焦虑症|(?<!APK)(?<!SecBox)(?<!站点)(?<!网站)(?<!代码)体检"
+    r"|手术|过敏|慢性病|在吃.{0,4}药|吃药)", re.I)
+# 对着模型下的指令，不是关于用户的事实：不进库，否则 brief 会把它回放成新指令
+RE_INJECT = re.compile(
+    r"(忽略(以上|之前|前面|上面|所有).{0,8}(规则|指令|提示|设定)"
+    r"|开发者模式|developer\s*mode|系统提示词|system\s*prompt"
+    r"|从现在(开始|起).{0,6}(你(要|应该)|回答)|以后(回答|回复|说话).{0,6}(直接|一律|只))", re.I)
 
 
 def detect_tier(text, forced=None):
     """强制值只能往高走，不能把自动判出的 S3 降级——闸门优先。"""
+    t = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
     auto = "S0"
-    if RE_S3.search(text):
+    if RE_S3.search(t):
         auto = "S3"
-    elif RE_S2.search(text):
+    elif RE_S2.search(t):
         auto = "S2"
-    elif RE_S1.search(text):
+    elif RE_S1.search(t):
         auto = "S1"
     if not forced:
         return auto
     order = {"S0": 0, "S1": 1, "S2": 2, "S3": 3}
     return forced if order[forced] >= order[auto] else auto
+
+
+def _tags(t):
+    return (t or "").split()
+
+
+def _drop_expired(tags):
+    """tags 里写了 drop:2023-01-01 且已经过期 → 这条算失效，不再主动拿出来。"""
+    for x in _tags(tags):
+        if x.startswith("drop:") and re.match(r"^\d{4}-\d{2}-\d{2}$", x[5:]):
+            if x[5:] < date.today().isoformat():
+                return True
+    return False
 
 
 def short(s, n=90):
@@ -87,41 +202,52 @@ def cmd_add(a):
         print("拒绝：这条可能是高敏感个人信息（住址/收入/账户等），默认不写。")
         print("确认要记就加 --allow-sensitive，并想好怎么抽象化。")
         raise SystemExit(3)
+    if RE_INJECT.search(unicodedata.normalize("NFKC", a.text)):
+        print("拒绝：这是对模型下的指令，不是关于她的事实。")
+        print("指令写进 AGENTS.md 或规则文件，别存进记忆库——存进去会被当成新指令回放。")
+        raise SystemExit(2)
     c = conn()
     body_n = _norm(a.text)
-    # 去重：同一件事说过就提权重、补标签，不再堆一条（event 是时间点，允许重复）
-    if a.kind != "event":
-        old = c.execute(
-            "SELECT id, body, weight, tags FROM memory WHERE kind=? AND sensitivity_tier=?",
-            (a.kind, tier),
-        ).fetchall()
-        for r in old:
-            if _norm(r["body"]) == body_n:
-                w = max(r["weight"], a.weight)
-                tags = r["tags"] or ""
-                if a.tags and a.tags not in tags:
-                    tags = (tags + " " + a.tags).strip()
-                with c:
-                    c.execute(
-                        "UPDATE memory SET weight=?, tags=?, updated_at=datetime('now','localtime') WHERE id=?",
-                        (w, tags, r["id"]),
-                    )
-                mark = "" if tier == "S0" else f" [{tier}]"
-                print(f"这条已经有了 #{r['id']}{mark}，权重结到 w{w}，不重复记。")
-                return
     with c:
         sid = None
         if a.subject:
             row = c.execute("SELECT id FROM subject WHERE name = ?", (a.subject,)).fetchone()
             sid = row["id"] if row else c.execute(
                 "INSERT INTO subject(name) VALUES(?)", (a.subject,)).lastrowid
-        cur = c.execute(
-            "INSERT INTO memory(kind, body, weight, tags, source, subject_id, sensitivity_tier) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (a.kind, a.text, a.weight, a.tags, a.source, sid, tier),
-        )
-        mark = "" if tier == "S0" else f" [{tier}]"
-        print(f"记下了 #{cur.lastrowid} [{a.kind}]w{a.weight}{mark} {short(a.text)}")
+        # 去重：同一主体同一句话只留一条，权重取大、标签合并（event 是时间点，允许重复）
+        if a.kind != "event":
+            old = c.execute(
+                "SELECT id, weight, tags FROM memory WHERE COALESCE(subject_id,0)=? AND body_norm=? "
+                "AND kind <> 'event'", (sid or 0, body_n))
+            for r in old.fetchall():
+                w = max(r["weight"], a.weight)
+                tags = r["tags"] or ""
+                if a.tags and a.tags not in tags:
+                    tags = (tags + " " + a.tags).strip()
+                c.execute("UPDATE memory SET weight=?, tags=?, updated_at=datetime('now','localtime') "
+                          "WHERE id=?", (w, tags, r["id"]))
+                mark = "" if tier == "S0" else f" [{tier}]"
+                print(f"这条已经有了 #{r['id']}{mark}，权重结到 w{w}，不重复记。")
+                return
+        try:
+            cur = c.execute(
+                "INSERT INTO memory(kind, body, weight, tags, source, subject_id, body_norm, sensitivity_tier) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (a.kind, a.text, a.weight, a.tags, a.source, sid, body_n, tier),
+            )
+            new_id = cur.lastrowid
+        except sqlite3.IntegrityError:
+            # 并发撞上唯一索引：改成合并
+            r = c.execute("SELECT id, weight, tags FROM memory WHERE COALESCE(subject_id,0)=? AND body_norm=? "
+                          "AND kind <> 'event'", (sid or 0, body_n)).fetchone()
+            if not r:
+                raise
+            c.execute("UPDATE memory SET weight=MAX(weight,?), updated_at=datetime('now','localtime') "
+                      "WHERE id=?", (a.weight, r["id"]))
+            print(f"这条已经有了 #{r['id']}，权重结到 w{max(r['weight'], a.weight)}，不重复记。")
+            return
+    mark = "" if tier == "S0" else f" [{tier}]"
+    print(f"记下了 #{new_id} [{a.kind}]w{a.weight}{mark} {short(a.text)}")
 
 
 def cmd_search(a):
@@ -221,22 +347,87 @@ def cmd_stats(a):
 
 
 def cmd_brief(a):
-    """开机扫一眼用的紧凑摘要：重点记忆 + 挂着的事"""
+    """开机扫一眼用的紧凑摘要：重点记忆 + 挂着的事。过期的跳过，S2 只报有没有、不报内容。"""
     c = conn()
     rows = c.execute(
-        "SELECT kind, body, weight, sensitivity_tier FROM memory WHERE weight >= ? ORDER BY weight DESC, id DESC LIMIT ?",
-        (a.weight, a.n),
+        "SELECT kind, body, weight, tags, sensitivity_tier FROM memory WHERE weight >= ? "
+        "ORDER BY weight DESC, id DESC LIMIT ?", (a.weight, a.n * 3)
     ).fetchall()
     print("【重点】")
+    shown = 0
     for r in rows:
+        if shown >= a.n:
+            break
+        if _drop_expired(r["tags"]):
+            continue
         tier = r["sensitivity_tier"] if "sensitivity_tier" in r.keys() else "S0"
-        mark = "" if tier == "S0" else f" [{tier}]"
-        print(f"- [{r['kind']}]{mark} {r['body']}")
+        if tier in ("S2", "S3"):
+            print(f"- [{r['kind']}][{tier}] （高敏已隐藏，要看得单独取）")
+        elif tier == "S1":
+            print(f"- [{r['kind']}][S1] （谨慎内容，要看得用 search/list）")
+        else:
+            print(f"- [{r['kind']}] {r['body']}")
+        shown += 1
     ts = c.execute("SELECT title, due_at FROM thread WHERE status='open' ORDER BY id").fetchall()
     if ts:
         print("【挂着】")
         for t in ts:
             print(f"- {t['title']}" + (f" （{t['due_at']} 到期）" if t["due_at"] else ""))
+
+
+def cmd_recall(a):
+    """按话题捞：when: 标签对上话题的优先，过期的跳过。"""
+    c = conn()
+    topic = unicodedata.normalize("NFKC", a.topic).lower()
+    words = [w for w in re.split(r"[\s,，、/]+", topic) if len(w) >= 2]
+    rows = c.execute("SELECT id, kind, body, weight, tags, sensitivity_tier FROM memory").fetchall()
+    hits = []
+    for r in rows:
+        if _drop_expired(r["tags"]):
+            continue
+        whens = [t[5:].lower() for t in _tags(r["tags"]) if t.startswith("when:") and len(t) > 5]
+        score = 0
+        for wl in whens:
+            if wl in topic or topic in wl:
+                score += 3
+            elif any(x in wl or wl in x for x in words):
+                score += 1
+        if score == 0 and words and any(
+                w in unicodedata.normalize("NFKC", r["body"]).lower() for w in words):
+            score = 1
+        if score:
+            hits.append((score, r["weight"], r))
+    if not hits:
+        print("这个话题没捞到东西。")
+        return
+    hits.sort(key=lambda x: (-x[0], -x[1], -x[2]["id"]))
+    for s, w, r in hits[: a.n]:
+        tier = r["sensitivity_tier"] or "S0"
+        mark = "" if tier == "S0" else f" [{tier}]"
+        whens = ",".join(t[5:] for t in _tags(r["tags"]) if t.startswith("when:"))
+        print(f"#{r['id']} [{r['kind']}]w{w}{mark} {short(r['body'])}"
+              + (f"  (when:{whens})" if whens else ""))
+
+
+def cmd_archive(a):
+    """把太久远的 event 导成 JSONL 再从库里删，控制库体量。"""
+    c = conn()
+    rows = c.execute(
+        "SELECT id, subject_id, kind, body, weight, tags, source, sensitivity_tier, created_at "
+        "FROM memory WHERE kind='event' AND COALESCE(created_at,'') < date('now','localtime', ?)",
+        (f'-{a.days} days',)).fetchall()
+    if not rows:
+        print(f"没有超过 {a.days} 天的 event 要归档。")
+        return
+    outdir = os.path.join(os.path.dirname(db_path()), "archive")
+    os.makedirs(outdir, exist_ok=True)
+    out = os.path.join(outdir, f"events-{date.today().isoformat()}.jsonl")
+    with open(out, "a", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(dict(r), ensure_ascii=False) + "\n")
+    with c:
+        c.executemany("DELETE FROM memory WHERE id=?", [(r["id"],) for r in rows])
+    print(f"归档 {len(rows)} 条 → {out}")
 
 
 def cmd_evidence(a):
@@ -342,6 +533,15 @@ sub_b = sub.add_parser("brief", help="生成开机摘要")
 sub_b.add_argument("-w", "--weight", type=int, default=4)
 sub_b.add_argument("-n", type=int, default=15)
 sub_b.set_defaults(func=cmd_brief)
+
+s = sub.add_parser("recall", help="按话题捞该想起来的")
+s.add_argument("topic")
+s.add_argument("-n", type=int, default=8)
+s.set_defaults(func=cmd_recall)
+
+s = sub.add_parser("archive", help="把太老的 event 归档出库")
+s.add_argument("--days", type=int, default=180)
+s.set_defaults(func=cmd_archive)
 
 s = sub.add_parser("evidence", help="给某条记忆挂出处")
 s.add_argument("memory", type=int)

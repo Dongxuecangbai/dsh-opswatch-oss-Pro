@@ -17,12 +17,35 @@ CREATE TABLE IF NOT EXISTS memory (
   weight     INTEGER NOT NULL DEFAULT 3,     -- 1 轻 .. 5 重
   source     TEXT,
   tags       TEXT,
+  body_norm  TEXT,                          -- 去重键：全角归一 + 去空白 + 小写
   sensitivity_tier TEXT NOT NULL DEFAULT 'S0',  -- S0 普通 / S1 谨慎 / S2 高敏 / S3 凭证（S3 不入库）
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memory_subject ON memory(subject_id);
 CREATE INDEX IF NOT EXISTS idx_memory_kind    ON memory(kind, weight DESC);
+
+-- 去重唯一索引由 cli/memo.py 在合并完历史重复后建立（表达式索引避开 NULL 不相等）
+
+CREATE TABLE IF NOT EXISTS evidence (
+  id         INTEGER PRIMARY KEY,
+  memory_id  INTEGER REFERENCES memory(id) ON DELETE CASCADE,
+  source     TEXT,
+  quote      TEXT,
+  confidence INTEGER NOT NULL DEFAULT 3,     -- 1 虚 .. 5 硬
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_memory ON evidence(memory_id);
+
+CREATE TABLE IF NOT EXISTS regress (
+  id         INTEGER PRIMARY KEY,
+  question   TEXT NOT NULL,
+  wrong      TEXT,
+  right      TEXT,
+  memory_id  INTEGER REFERENCES memory(id) ON DELETE SET NULL,
+  status     TEXT NOT NULL DEFAULT 'open',   -- open | fixed
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
 
 CREATE TABLE IF NOT EXISTS account (
   id         INTEGER PRIMARY KEY,

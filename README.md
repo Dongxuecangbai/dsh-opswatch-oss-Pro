@@ -70,7 +70,7 @@ python3 cli/ops.py verify 2 --fault --how "重跑通过"
 python3 cli/ops.py audit
 ```
 
-环境变量：`OPS_DB` 改数据库路径（默认与 ops.py 同目录的 ops.db）。
+环境变量：`OPS_DB` 改数据库路径（默认 `~/.opswatch/ops.db`；相对路径按当前目录解析）。
 
 ## 长期记忆（facts.db）
 
@@ -98,7 +98,8 @@ python3 cli/memo.py thread "补一次回归测试" -d "跑完 ops.py audit"
 python3 cli/memo.py subjects
 ```
 
-环境变量：`MEMO_DB`（默认 `~/.opswatch/facts.db`）、`MEMO_SCHEMA`（默认 `sql/facts.sql`）。
+环境变量：`MEMO_DB`（默认 `~/.opswatch/facts.db`）、`MEMO_SCHEMA`（默认 `sql/facts.sql`）。空值当没设。
+内容以 `--` 开头时，把参数写在前面、内容放 `--` 后面：`memo.py add -k fact -- "--help 这段"`。
 
 记住的规则写在哪：`docs/memory-rules.md` 是给 AGENTS.md 用的现成段落——判断什么该记、敏感级怎么拦、召回与审计怎么做。
 
