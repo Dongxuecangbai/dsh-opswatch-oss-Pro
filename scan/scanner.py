@@ -70,7 +70,7 @@ RULES = [
      "要改系统设置", "常见于自动化脚本，也可能被拿来藏后门"),
 ]
 
-SCRIPT_EXT = {".sh", ".bash", ".zsh", ".py", ".bin", ".command"}
+SCRIPT_EXT = {".sh", ".bash", ".zsh", ".py", ".bin", ".command", ".lua", ".luac", ".js"}
 ARCHIVE_EXT = {".zip", ".apk", ".jar"}
 
 # 指纹库：见过的样本记 sha256；没样本也认家族标记
@@ -135,21 +135,28 @@ def judge_archive(path):
                     continue
                 name = info.filename
                 low = name.lower()
-                inner = z.read(info)[:MAX_READ]
+                try:
+                    inner = z.read(info)[:MAX_READ]
+                except (NotImplementedError, RuntimeError, OSError, zipfile.BadZipFile):
+                    # 有的包用 zstd/未知压缩法，读不了就跳过这一条，别让整次扫描崩掉
+                    continue
                 if low.endswith(tuple(SCRIPT_EXT)) or inner[:2] == b"#!":
                     try:
                         text = inner.decode("utf-8", "replace")
                     except Exception:
                         text = ""
                     for rid, sev, rx, why, advice in RULES:
+                        # 包内的正文里提到「张豪」只是讨论，不是名字家族，别误伤
+                        if rid == "brick-name":
+                            continue
                         if re.search(rx, text, re.I | re.M):
                             hits.append({"id": rid, "severity": sev, "line": 0,
                                          "why": "包内 " + name + "：" + why,
                                          "text": name, "advice": advice})
                             names.append(name)
                             break
-    except (zipfile.BadZipFile, OSError):
-        return {"verdict": "skip", "hits": [], "family": False, "reason": "不是能读的压缩包"}
+    except (zipfile.BadZipFile, OSError, NotImplementedError, RuntimeError):
+        return {"verdict": "skip", "hits": [], "family": False, "reason": "这个包读不开（压缩方式不支持）"}
     base = os.path.basename(path).lower()
     if "张豪" in base or "全防" in base:
         hits.append({"id": "brick-filename", "severity": 4, "line": 0,

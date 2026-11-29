@@ -18,7 +18,7 @@ logline() {
 
 is_script() {
   case "$1" in
-    *.sh|*.bash|*.zsh|*.command|*.bin) return 0 ;;
+    *.sh|*.bash|*.zsh|*.command|*.bin|*.lua|*.js) return 0 ;;
   esac
   head -c 2 "$1" 2>/dev/null | grep -q '#!' && return 0
   return 1
@@ -133,7 +133,7 @@ watch_dir() {
   [ -z "$_iv" ] && _iv=20
   logline "START 盯 $_dir，每 $_iv s 一次"
   while true; do
-    find "$_dir" -maxdepth 2 -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.command' -o -name '*.bin' \) 2>/dev/null | while read -r _f; do
+    find "$_dir" -maxdepth 2 -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.command' -o -name '*.bin' -o -name '*.lua' -o -name '*.js' \) 2>/dev/null | while read -r _f; do
       _k=$(stat -c '%Y-%s' "$_f" 2>/dev/null)
       _prev=$(grep -F "SEEN $_f " "$DSH_SCAN_HOME/seen" 2>/dev/null | tail -1 | awk '{print $3}')
       [ "$_k" = "$_prev" ] && continue
