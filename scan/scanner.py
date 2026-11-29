@@ -136,7 +136,10 @@ def judge_archive(path):
                 name = info.filename
                 low = name.lower()
                 # 测试夹具里常常故意写破坏命令，不拿它当证据
-                if any(seg.split(".")[0] in ("test", "tests", "fixtures", "samples") for seg in low.split("/")):
+                if any(seg.split(".")[0].startswith(("test", "fixture", "sample")) for seg in low.split("/")):
+                    continue
+                # 检测器自己的源码和规则表里就写着这些命令，别自己告自己
+                if os.path.basename(low) in ("scanner.py", "rules.list", "signatures.json"):
                     continue
                 try:
                     inner = z.read(info)[:MAX_READ]
