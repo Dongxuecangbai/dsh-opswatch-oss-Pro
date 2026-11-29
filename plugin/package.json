@@ -15,8 +15,8 @@
   "dshGo": {
     "v": 1,
     "title": {
-      "zh": "卡点",
-      "en": "Gates"
+      "zh": "干活库",
+      "en": "Workbench"
     },
     "icon": "wrench",
     "wants": [
@@ -37,19 +37,23 @@
           }
         },
         {
-          "id": "log",
+          "id": "compact",
           "label": {
-            "zh": "记进卡点",
-            "en": "Log"
+            "zh": "压缩",
+            "en": "Compact"
           },
-          "icon": "save"
+          "icon": "archive",
+          "effect": {
+            "type": "command",
+            "name": "compact"
+          }
         }
       ],
       "panels": [
         {
           "id": "gates",
           "title": {
-            "zh": "卡点与错题",
+            "zh": "卡点与故障",
             "en": "Gates"
           },
           "icon": "bug",
@@ -58,6 +62,47 @@
             "features",
             "chat.panel"
           ]
+        },
+        {
+          "id": "spend-detail",
+          "title": {
+            "zh": "花费与上下文",
+            "en": "Spend"
+          },
+          "icon": "chart",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        }
+      ],
+      "message.actions": [
+        {
+          "id": "log",
+          "label": {
+            "zh": "记进卡点",
+            "en": "Log"
+          },
+          "icon": "save"
+        },
+        {
+          "id": "audit",
+          "label": {
+            "zh": "质疑审核",
+            "en": "Audit"
+          },
+          "icon": "check",
+          "effect": {
+            "type": "insert",
+            "text": "用户对某些记忆有疑问。请启动一个干净上下文的子agent做审计：把记忆库相关条目原样交给它（不带我们的对话历史），让它逐条给出 keep / drop / needs-evidence / stale 判定和一句话理由；拿到结果后先给我看，我点头才改库。"
+          }
+        }
+      ],
+      "composer.strip": [
+        {
+          "id": "spend",
+          "icon": "coin",
+          "panel": "spend-detail"
         }
       ]
     }

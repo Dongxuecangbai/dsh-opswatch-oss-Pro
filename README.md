@@ -4,17 +4,19 @@ AI 助手最容易犯的错，不是能力不够，是**同一个坑踩两遍**�
 上次构建失败是因为环境变量，这次又去改代码；上次写文档被 shell 吃掉反引号，这次又写花。
 
 这个库把「踩过的坑」和「答错的事」存成结构化数据：开工前查一遍，踩完立刻记一笔。
-另附一个 dsh-go 原生插件，把这些数据摆到手机界面上。
+另附一个 dsh-go 原生插件，把这些数据摆到手机界面上，顺带看当天花了多少 token、上下文涨到哪了。
 
 > 文中示例都是中性场景，只讲机制。
 
 
-## 两个库，四张表
+## 四个库，各管一摊
 
 `ops.db`（干活）：`gate` 卡点、`fault` 故障模式、`tool` / `playbook` / `step` 工具与流程。
-`memory.db`（事实）：`memory` 事实、`evidence` 出处、`regress` 答错过的题。
+`memory.db`（错题）：`memory` 事实、`evidence` 出处、`regress` 答错过的题。
+`facts.db`（长期记忆）：`subject` / `memory` / `account` / `thread`，由 `cli/memo.py` 读写。
+`ctx.db`（用量）：`usage` / `daily`，由插件从会话缓存算出，只记数字不记内容。
 
-插件读 `ops.db` 的卡点和故障，读 `memory.db` 的错题；两个库各自 try/catch，一个读不到只少一行，不拖垮状态条。
+插件读 `ops.db` 的卡点和故障、`memory.db` 的错题、`ctx.db` 的用量；每个库各自 try/catch，一个读不到只少一行，不拖垮状态条。
 
 ## 四条设计原则
 
@@ -37,7 +39,10 @@ AI 助手最容易犯的错，不是能力不够，是**同一个坑踩两遍**�
 sql/ops.sql      gate / tool / playbook / step
 sql/fault.sql    fault
 sql/memory.sql   memory / evidence / regress（可选）
+sql/facts.sql    长期记忆：subject / memory / account / thread
 cli/ops.py       命令行：gate / fault / recall / before / verify / audit
+cli/memo.py      命令行：add / search / list / forget / thread / done / subjects / stats
+docs/            memory-rules.md（可直接粘进 AGENTS.md 的记忆判断规则）
 plugin/          dsh-go 原生插件（胶囊、状态条、面板），package.json 的 main 指向 lib/index.js
 ```
 
@@ -67,20 +72,62 @@ python3 cli/ops.py audit
 
 环境变量：`OPS_DB` 改数据库路径（默认与 ops.py 同目录的 ops.db）。
 
+## 长期记忆（facts.db）
+
+`cli/memo.py` 管「该记住的事」：一条一句，带类型、权重、来源、标签。
+
+```sh
+# 记一条：类型 / 权重 / 标签（when: 和 drop: 约定见 docs/memory-rules.md）
+python3 cli/memo.py add "项目主目录在 /opt/demo" -k fact -w 4 \
+  -t "when:文件路径,drop:目录搬迁" -s "用户口述"
+
+# 查：按关键词，宁可不漏
+python3 cli/memo.py search 路径
+
+# 列最近，按类型过滤
+python3 cli/memo.py list -n 20 -k pref
+
+# 待办与主题统计
+python3 cli/memo.py thread "补一次回归测试" -d "跑完 ops.py audit"
+python3 cli/memo.py subjects
+```
+
+环境变量：`MEMO_DB`（默认 `~/.opswatch/facts.db`）、`MEMO_SCHEMA`（默认 `sql/facts.sql`）。
+
+记住的规则写在哪：`docs/memory-rules.md` 是给 AGENTS.md 用的现成段落——判断什么该记、敏感级怎么拦、召回与审计怎么做。
+
+## 花费与上下文（ctx.db）
+
+插件读会话缓存里的 token 统计，增量记进 `ctx.db`，不算内容、不上传：
+
+- 状态条：`今日 ¥x · ctx xxxk`，超 20 万加 ⚠
+- 面板：近 7 天柱状图 + 最占地方的 5 个会话
+- 「压缩」按钮：直接发 `/compact`，让引擎把上下文摘要掉
+
+价格常量在 `plugin/lib/index.js` 顶部（`PRICE`），按自己用的模型改。缓存读一般比未命中便宜一个数量级。
+
 ## 插件
 
 ```sh
 dsh plugin --profile web add ./plugin
 ```
 
-装完输入框上方出现胶囊，状态条显示 `卡点 N · 故障 M · 错题 K`，面板分段列出并标 ✓/?。
+装完会出现：
 
-环境变量：`OPSWATCH_DB`、`OPSWATCH_MEM`、`OPSWATCH_CLI`，默认都在 `~/.opswatch/`。
+- 状态条：`今日 ¥x · ctx xxxk`，超 20 万 token 加 ⚠
+- 面板「卡点与故障」：卡点、故障模式、答错的旧题，标 ✓（已验证）/?（线索）
+- 面板「花费与上下文」：今日 metric + 近 7 天柱状图 + 最占地方的会话
+- 加号工具：「查卡点」插入开工命令；「压缩」直接发 `/compact`
+- 长按消息：「记进卡点」把输入框记成一条卡点；「质疑审核」派干净上下文的子 agent 出审计表
+
+环境变量：`OPSWATCH_DB`、`OPSWATCH_MEM`、`OPSWATCH_CTX`、`OPSWATCH_CLI`，默认都在 `~/.opswatch/`。
 
 ## 注意
 
 - 插件只负责显示和递命令，召回与阈值在脚本里算，保证同一套规则。
 - **库文件里是个人数据，不入仓库**：只提交 schema，别提交 `.db`。
+- 花费是估算：价格常量按模型自己改，准确数字以账单为准。
+- 子 agent 与主模型同基座时，「独立验证」不成立，审计报告会如实标注。
 - 一条卡点必须写清「哪一次、怎么坏的」；没证据就标未验证。
 - 写通用产物（README、模板、插件）时，示例用中性场景，个人实例留在本地库。
 
