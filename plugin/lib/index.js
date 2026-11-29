@@ -8,7 +8,7 @@ export const name = 'local-opswatch'
 
 const HOME = process.env.HOME || os.homedir() || '.'
 const OPS_DB = process.env.OPSWATCH_DB || path.join(HOME, '.opswatch/ops.db')
-const MEM_DB = process.env.OPSWATCH_MEM || path.join(HOME, '.opswatch/memory.db')
+const MEM_DB = process.env.OPSWATCH_MEM || path.join(HOME, '.opswatch/facts.db')
 
 // 有效权重 < 1 算「快淡没了」
 const FADING_SQL = "SELECT COUNT(*) c FROM memory WHERE (julianday('now','localtime') - " +

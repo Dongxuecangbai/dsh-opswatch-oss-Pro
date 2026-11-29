@@ -20,7 +20,7 @@ fs.mkdirSync(path.join(TMP, '.dsh/storages/session_projcache/sessions'), { recur
 
 // 1. 三个库按仓库里的 schema 建好
 // ops.db 要 ops.sql + fault.sql；memory.db 用 memory.sql
-for (const [name, db, files] of [['ops', 'ops.db', ['ops.sql', 'fault.sql']], ['mem', 'memory.db', ['facts.sql']]]) {
+for (const [name, db, files] of [['ops', 'ops.db', ['ops.sql', 'fault.sql']], ['mem', 'facts.db', ['facts.sql']]]) {
   const d = new DatabaseSync(path.join(TMP, '.opswatch', db))
   for (const f of files) d.exec(fs.readFileSync(path.join(REPO, 'sql', f), 'utf8'))
   d.close()
@@ -29,7 +29,7 @@ const ops = new DatabaseSync(path.join(TMP, '.opswatch', 'ops.db'))
 ops.prepare('INSERT INTO gate(when_task,must_do,verified) VALUES(?,?,1)').run('改配置后先跑 lint', '否则 CI 红')
 ops.prepare("INSERT INTO fault(symptom,layer,pattern,fix,verified) VALUES('写文档时反引号被 shell 吃掉','model','shell 拼装含反引号的文本','用写入工具整段写',0)").run()
 ops.close()
-const mem = new DatabaseSync(path.join(TMP, '.opswatch', 'memory.db'))
+const mem = new DatabaseSync(path.join(TMP, '.opswatch', 'facts.db'))
 mem.prepare("INSERT INTO regress(question,wrong,status) VALUES('部署要几条命令','答了三条', 'open')").run()
 mem.prepare("INSERT INTO memory(kind,body,weight,sensitivity_tier,body_norm) VALUES('fact','冒烟用的一条记忆',3,'S0','冒烟用的一条记忆')").run()
 mem.close()
