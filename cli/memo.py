@@ -67,6 +67,14 @@ def db_path():
         fallback = os.path.join(os.getcwd(), ".opswatch", "facts.db")
         print(f"（HOME 没设好，先落在当前目录 {fallback}）", file=sys.stderr)
         return fallback
+    # ~/.opswatch/config.json 可以改库位置；插件读同一份，两边不会各写各的。
+    try:
+        with open(os.path.join(home, ".opswatch", "config.json"), encoding="utf-8") as f:
+            custom = (json.load(f).get("mem") or "").strip()
+        if custom:
+            return os.path.abspath(custom)
+    except (OSError, ValueError, AttributeError):
+        pass
     return os.path.join(home, ".opswatch", "facts.db")
 
 
