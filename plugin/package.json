@@ -1,6 +1,6 @@
 {
   "name": "local-opswatch",
-  "version": "0.3.3",
+  "version": "0.3.5",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -20,9 +20,44 @@
     },
     "icon": "wrench",
     "wants": [
-      "draft"
+      "message"
     ],
     "contributes": {
+      "composer.strip": [
+        {
+          "id": "brain-chip",
+          "icon": "save",
+          "text": "脑子",
+          "panel": "brain"
+        }
+      ],
+      "composer.tools": [
+        {
+          "id": "query-gate",
+          "label": "查卡点",
+          "icon": "search",
+          "effect": {
+            "type": "insert",
+            "text": "查卡点：先翻 ~/.opswatch/ops.db 的 gate 表，找和这次任务同类的旧卡点，把症状和上次怎么躲的列出来，再开工。"
+          }
+        },
+        {
+          "id": "log-gate",
+          "label": "记卡点",
+          "icon": "flag",
+          "effect": {
+            "type": "insert",
+            "text": "记卡点：把刚才这个错记进 ~/.opswatch/ops.db 的 gate 表——任务、症状、原因、下次怎么躲、能不能自动避开。"
+          }
+        }
+      ],
+      "message.actions": [
+        {
+          "id": "save-mem",
+          "label": "存进记忆",
+          "icon": "note"
+        }
+      ],
       "panels": [
         {
           "id": "brain",

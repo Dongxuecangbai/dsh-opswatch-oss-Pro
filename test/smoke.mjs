@@ -42,7 +42,7 @@ fs.writeFileSync(path.join(TMP, '.dsh/storages/session_projcache/sessions/s1.jso
   } },
 }))
 
-// 3. 假 ctx：v0.2 只有一块面板，没有状态条/工具/长按动作
+// 3. 假 ctx：v0.3.5 一块面板 + 计数胶囊 + 长按存记忆（加号工具是静态 effect，不进 handlers）
 const handlers = {}
 const fakeCtx = {
   inject(_deps, fn) { fn(fakeCtx) },
@@ -60,7 +60,7 @@ const check = (name, cond, extra = '') => { cond ? (pass++, console.log('ok   ' 
 
 const caps = { locale: 'zh-CN', protocol: 1 }
 check('只有一块面板', Object.keys(handlers).filter((k) => k.startsWith('panel:')).length === 1, Object.keys(handlers).join(','))
-check('没有状态条/工具/长按动作', !Object.keys(handlers).some((k) => k.startsWith('strip:') || k.startsWith('on:')), Object.keys(handlers).join(','))
+check('有计数胶囊和长按动作', !!handlers['strip:brain-chip'] && !!handlers['on:save-mem'], Object.keys(handlers).join(','))
 const brain = handlers['panel:brain']
 check('面板是 stack', brain?.view({}, caps).type === 'stack', brain?.view({}, caps).type)
 let brainData = null
