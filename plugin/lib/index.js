@@ -1,4 +1,4 @@
-// 干活库插件（v0.3.7）：一块面板 + 输入框上的计数胶囊 + 加号菜单 + 长按存记忆。
+// 干活库插件（v0.3.8）：一块面板 + 输入框上的计数胶囊 + 加号菜单 + 长按存记忆。
 // 面板按「记事本」长：一行数字、一串条目、三个按钮。
 import path from 'node:path'
 import os from 'node:os'
@@ -8,12 +8,13 @@ import { DatabaseSync } from 'node:sqlite'
 export const name = 'local-opswatch'
 
 const HOME = process.env.HOME || os.homedir() || '.'
+const DEFAULT_MEM = path.join(HOME, '.opswatch/facts.db')
 // 库路径优先级：环境变量 > ~/.opswatch/config.json > 默认位置。
 // config.json 给「库不放在 ~/.opswatch 下」的人用。
 let cfg = {}
 try { cfg = JSON.parse(readFileSync(path.join(HOME, '.opswatch/config.json'), 'utf8')) } catch (e) { /* 没配就用默认 */ }
 const OPS_DB = process.env.OPSWATCH_DB || cfg.ops || path.join(HOME, '.opswatch/ops.db')
-const MEM_DB = process.env.OPSWATCH_MEM || cfg.mem || path.join(HOME, '.opswatch/facts.db')
+const MEM_DB = process.env.OPSWATCH_MEM || cfg.mem || DEFAULT_MEM
 
 const QUERY_GATE = '查卡点：先翻 ops 库的 gate 表，找和这次任务同类的旧卡点，把症状和上次怎么躲的列出来，再开工。'
 const LOG_GATE = '记卡点：把刚才这个错记进 ops 库的 gate 表——任务、症状、原因、下次怎么躲、能不能自动避开。'
@@ -43,31 +44,44 @@ const brief = (s) => {
   return t.length > 26 ? t.slice(0, 26) + '…' : t
 }
 
+// 配好的库打不开时退到默认位置；两个都打不开才算真读不到。
+const openMem = () => {
+  const cands = MEM_DB === DEFAULT_MEM ? [MEM_DB] : [MEM_DB, DEFAULT_MEM]
+  for (const p of cands) {
+    try { return { db: new DatabaseSync(p, { readOnly: true }), p } } catch (e) { /* 试下一个 */ }
+  }
+  return null
+}
+
 // 每张表单独兜底：缺表缺列只掉那一项，不拖垮整块面板。
 const peek = () => {
-  const out = { total: 0, open: 0, fading: 0, gates: 0, rule: 0, regress: 0, memOk: false, recent: [], threads: [] }
-  try {
-    const db = new DatabaseSync(MEM_DB, { readOnly: true })
-    out.total = db.prepare('SELECT COUNT(*) c FROM memory').get().c
-    out.memOk = true
-    try { out.open = db.prepare("SELECT COUNT(*) c FROM thread WHERE status = 'open'").get().c } catch (e) { /* 旧库没这列 */ }
-    try { out.fading = db.prepare(FADING_SQL).get().c } catch (e) { out.fading = '—' }
-    try { out.regress = db.prepare("SELECT COUNT(*) c FROM regress WHERE status = 'open'").get().c } catch (e) { /* 旧库没这表 */ }
+  const out = { total: 0, open: 0, fading: 0, gates: 0, rule: 0, regress: 0, memOk: false, memPath: MEM_DB, recent: [], threads: [] }
+  const mem = openMem()
+  if (mem) {
+    const db = mem.db
+    out.memPath = mem.p
     try {
-      const rows = db.prepare('SELECT kind, body, sensitivity_tier, tags, COALESCE(created_at, updated_at) t FROM memory ORDER BY id DESC LIMIT 200').all()
-      out.recent = rows.filter((r) => !expired(r.tags)).slice(0, 8).map((r) => {
-        const tier = r.sensitivity_tier || 'S0'
-        if (tier !== 'S0') return { title: '谨慎内容', subtitle: (KIND[r.kind] || r.kind) + ' · ' + tier, tone: 'warn' }
-        return { title: brief(r.body), subtitle: md(r.t) + ' · ' + (KIND[r.kind] || r.kind) }
-      })
-    } catch (e) { /* 读不出条目就空着 */ }
-    if (!out.recent.length) out.recent = [{ title: '还没有记录' }]
-    try {
-      out.threads = db.prepare('SELECT title, due_at FROM thread WHERE status = \'open\' ORDER BY id').all()
-        .map((t) => ({ title: String(t.title).slice(0, 26), subtitle: t.due_at || undefined }))
-    } catch (e) { /* 旧库 thread 没 due_at 就跳过 */ }
-    db.close()
-  } catch (e) { /* 库打不开 */ }
+      out.total = db.prepare('SELECT COUNT(*) c FROM memory').get().c
+      out.memOk = true
+      try { out.open = db.prepare("SELECT COUNT(*) c FROM thread WHERE status = 'open'").get().c } catch (e) { /* 旧库没这列 */ }
+      try { out.fading = db.prepare(FADING_SQL).get().c } catch (e) { out.fading = '—' }
+      try { out.regress = db.prepare("SELECT COUNT(*) c FROM regress WHERE status = 'open'").get().c } catch (e) { /* 旧库没这表 */ }
+      try {
+        const rows = db.prepare('SELECT kind, body, sensitivity_tier, tags, COALESCE(created_at, updated_at) t FROM memory ORDER BY id DESC LIMIT 200').all()
+        out.recent = rows.filter((r) => !expired(r.tags)).slice(0, 8).map((r) => {
+          const tier = r.sensitivity_tier || 'S0'
+          if (tier !== 'S0') return { title: '谨慎内容', subtitle: (KIND[r.kind] || r.kind) + ' · ' + tier, tone: 'warn' }
+          return { title: brief(r.body), subtitle: md(r.t) + ' · ' + (KIND[r.kind] || r.kind) }
+        })
+      } catch (e) { /* 读不出条目就空着 */ }
+      if (!out.recent.length) out.recent = [{ title: '还没有记录' }]
+      try {
+        out.threads = db.prepare("SELECT title, due_at FROM thread WHERE status = 'open' ORDER BY id").all()
+          .map((t) => ({ title: String(t.title).slice(0, 26), subtitle: t.due_at || undefined }))
+      } catch (e) { /* thread 缺列就跳过 */ }
+    } catch (e) { /* 表都读不出 */ }
+    try { db.close() } catch (e) { /* ignore */ }
+  }
   try {
     const ops = new DatabaseSync(OPS_DB, { readOnly: true })
     out.gates = ops.prepare('SELECT COUNT(*) c FROM gate').get().c
@@ -117,7 +131,7 @@ export function apply(ctx) {
           const s = peek()
           const line = s.memOk
             ? [s.total + (zh ? ' 条' : ''), (zh ? '待办 ' : 'open ') + s.open, (zh ? '卡点 ' : 'gates ') + s.gates, (zh ? '规则 ' : 'rules ') + s.rule].join(' · ')
-            : (zh ? '库读不到：' + MEM_DB : 'no db: ' + MEM_DB)
+            : (zh ? '库读不到：' + s.memPath : 'no db: ' + s.memPath)
           emit({ ...s, line })
         }
         pull()
