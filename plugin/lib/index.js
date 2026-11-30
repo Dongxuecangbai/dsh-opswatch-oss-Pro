@@ -39,12 +39,13 @@ const brief = (s) => {
 }
 
 const peek = () => {
-  const out = { total: 0, open: 0, fading: 0, gates: 0, rule: 0, memOk: false, recent: [], threads: [] }
+  const out = { total: 0, open: 0, fading: 0, gates: 0, rule: 0, regress: 0, memOk: false, recent: [], threads: [] }
   try {
     const db = new DatabaseSync(MEM_DB, { readOnly: true })
     out.total = db.prepare('SELECT COUNT(*) c FROM memory').get().c
     out.open = db.prepare("SELECT COUNT(*) c FROM thread WHERE status = 'open'").get().c
     try { out.fading = db.prepare(FADING_SQL).get().c } catch (e) { out.fading = '—' }
+    try { out.regress = db.prepare("SELECT COUNT(*) c FROM regress WHERE status = 'open'").get().c } catch (e) { out.regress = 0 }
     const rows = db.prepare('SELECT kind, body, sensitivity_tier, tags, COALESCE(created_at, updated_at) t FROM memory ORDER BY id DESC LIMIT 200').all()
     out.recent = rows.filter((r) => !expired(r.tags)).slice(0, 8).map((r) => {
       const tier = r.sensitivity_tier || 'S0'
